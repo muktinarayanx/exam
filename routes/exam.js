@@ -1,7 +1,9 @@
 const express = require('express');
 const Exam = require('../models/Exam');
 const Result = require('../models/Result');
+const Attempt = require('../models/Attempt');
 const { authenticate, authorize } = require('../middleware/auth');
+const { finalizeExpiredAttempts } = require('../utils/examSubmission');
 
 const router = express.Router();
 
@@ -9,7 +11,7 @@ const router = express.Router();
 router.use(authenticate, authorize('examiner'));
 
 // Validate exam payload and parse scheduledStart
-function validateExamPayload({ title, description, duration, questions, scheduledStart }) {
+function validateExamPayload({ title, description, duration, questions, scheduledStart, maxAttempts }) {
   if (!title || !duration || !scheduledStart || !questions || questions.length === 0) {
     return { error: 'Title, duration, scheduled start time, and at least one question are required.' };
   }
@@ -17,6 +19,13 @@ function validateExamPayload({ title, description, duration, questions, schedule
   const parsedStart = new Date(scheduledStart);
   if (Number.isNaN(parsedStart.getTime())) {
     return { error: 'Invalid scheduled start time.' };
+  }
+
+  const parsedMaxAttempts = maxAttempts === undefined || maxAttempts === '' || maxAttempts === null
+    ? 1
+    : Number(maxAttempts);
+  if (!Number.isInteger(parsedMaxAttempts) || parsedMaxAttempts < 1) {
+    return { error: 'Allowed attempts must be a whole number of at least 1.' };
   }
 
   for (let i = 0; i < questions.length; i++) {
@@ -32,6 +41,7 @@ function validateExamPayload({ title, description, duration, questions, schedule
       description: description || '',
       duration,
       scheduledStart: parsedStart,
+      maxAttempts: parsedMaxAttempts,
       questions
     }
   };
@@ -90,11 +100,13 @@ router.get('/:id/results', async (req, res) => {
       return res.status(404).json({ message: 'Exam not found.' });
     }
 
+    await finalizeExpiredAttempts({ exam: req.params.id });
+
     const results = await Result.find({ exam: req.params.id })
       .populate('student', 'name email')
-      .sort({ percentage: -1 });
+      .sort({ percentage: -1, createdAt: -1 });
 
-    res.json({ exam: { title: exam.title, id: exam._id }, results });
+    res.json({ exam: { title: exam.title, id: exam._id, maxAttempts: exam.maxAttempts || 1 }, results });
   } catch (err) {
     res.status(500).json({ message: 'Server error.', error: err.message });
   }
@@ -153,8 +165,9 @@ router.delete('/:id', async (req, res) => {
       return res.status(404).json({ message: 'Exam not found.' });
     }
 
-    // Also delete all results for this exam
+    // Also delete all results and active attempts for this exam
     await Result.deleteMany({ exam: req.params.id });
+    await Attempt.deleteMany({ exam: req.params.id });
 
     res.json({ message: 'Exam deleted successfully.' });
   } catch (err) {

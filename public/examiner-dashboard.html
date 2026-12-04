@@ -96,11 +96,20 @@
             <label class="form-label">Description</label>
             <textarea id="examDescription" class="form-textarea" placeholder="A brief description of the exam..."></textarea>
           </div>
-          <div class="form-group">
-            <label class="form-label">🕐 Scheduled Start Time *</label>
-            <input type="datetime-local" id="examScheduledStart" class="form-input" required>
-            <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 6px;">
-              Students must wait until this exact date and time to start the exam.
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">🕐 Scheduled Start Time *</label>
+              <input type="datetime-local" id="examScheduledStart" class="form-input" required>
+              <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 6px;">
+                Students must wait until this exact date and time to start the exam. The submission window stays open for 4 hours from this start time.
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">🔄 Allowed Attempts (Chances) *</label>
+              <input type="number" id="examMaxAttempts" class="form-input" value="1" min="1" required>
+              <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 6px;">
+                Set to 1 for a single attempt, or higher (e.g. 2, 3) to allow retakes.
+              </div>
             </div>
           </div>
 

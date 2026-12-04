@@ -65,6 +65,8 @@ let answers = {};
 let timerInterval = null;
 let waitInterval = null;
 let waitRetryTimeout = null;
+let saveDebounceTimeout = null;
+let examDeadlineMs = null;
 let timeRemaining = 0;
 let isSubmitting = false; // Prevent double submissions
 let syncedServerBaseMs = Date.now();
@@ -115,14 +117,40 @@ async function loadExam() {
   clearWaitTimers();
   try {
     examData = await apiRequest(`/api/student/exams/${examId}`);
+    syncServerClock(examData.serverTime);
     setSubmitButtonsVisibility(true);
-    document.getElementById('examTitle').textContent = examData.title;
+    const titleText = (examData.maxAttempts || 1) > 1
+      ? `${examData.title} (Attempt ${examData.attemptNumber || 1}/${examData.maxAttempts})`
+      : examData.title;
+    document.getElementById('examTitle').textContent = titleText;
     document.title = `Exam: ${examData.title}`;
 
+    // Restore any previously saved answers when resuming an attempt
+    answers = {};
+    if (Array.isArray(examData.savedAnswers)) {
+      examData.savedAnswers.forEach(a => {
+        if (a && a.questionId !== undefined && a.selectedAnswer !== undefined) {
+          answers[a.questionId] = a.selectedAnswer;
+        }
+      });
+    }
+
     renderQuestions();
-    startTimer(examData.duration * 60);
+    applySavedSelections();
     updateProgress();
+
+    const deadlineMs = examData.attemptExpiresAt
+      ? new Date(examData.attemptExpiresAt).getTime()
+      : (getSyncedNowMs() + examData.duration * 60000);
+    startTimer(deadlineMs);
   } catch (err) {
+    if (err.status === 400 && err.data && err.data.autoSubmitted && err.data.resultId) {
+      showToast(err.message, 'info');
+      setTimeout(() => {
+        window.location.href = `/results.html?id=${err.data.resultId}`;
+      }, 1500);
+      return;
+    }
     if (err.status === 403 && err.data && err.data.scheduledStart) {
       renderWaitingScreen(err.data);
       return;
@@ -210,6 +238,49 @@ function renderQuestions() {
   `).join('');
 }
 
+function applySavedSelections() {
+  Object.entries(answers).forEach(([questionId, optionIndex]) => {
+    const card = document.getElementById(`qcard-${questionId}`);
+    const opt = document.getElementById(`opt-${questionId}-${optionIndex}`);
+    if (card && opt) {
+      card.classList.add('answered');
+      opt.classList.add('selected');
+    }
+  });
+}
+
+function getFormattedAnswers() {
+  return Object.entries(answers).map(([questionId, selectedAnswer]) => ({
+    questionId,
+    selectedAnswer
+  }));
+}
+
+async function persistAnswers(useKeepalive = false) {
+  if (!examData || isSubmitting) return;
+  try {
+    await fetch(`/api/student/exams/${examId}/answers`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      },
+      body: JSON.stringify({ answers: getFormattedAnswers() }),
+      keepalive: useKeepalive
+    });
+  } catch (_) {
+    // Best-effort background save; final submit still sends full answers
+  }
+}
+
+function scheduleAnswerSave() {
+  if (saveDebounceTimeout) clearTimeout(saveDebounceTimeout);
+  saveDebounceTimeout = setTimeout(() => {
+    saveDebounceTimeout = null;
+    persistAnswers(false);
+  }, 250);
+}
+
 function selectOption(questionId, optionIndex, element) {
   answers[questionId] = optionIndex;
 
@@ -220,6 +291,7 @@ function selectOption(questionId, optionIndex, element) {
   element.classList.add('selected');
 
   updateProgress();
+  scheduleAnswerSave();
 }
 
 function updateProgress() {
@@ -231,21 +303,23 @@ function updateProgress() {
   document.getElementById('answeredCount').textContent = `${answered}/${total} answered`;
 }
 
-// ── Timer ──
-function startTimer(seconds) {
-  timeRemaining = seconds;
-  updateTimerDisplay();
+// ── Timer (wall-clock synced so background tabs still auto-submit on time) ──
+function checkExamDeadline() {
+  if (!examDeadlineMs || isSubmitting) return;
 
-  timerInterval = setInterval(() => {
-    timeRemaining--;
+  const remaining = Math.ceil((examDeadlineMs - getSyncedNowMs()) / 1000);
+  if (remaining <= 0) {
+    timeRemaining = 0;
+    updateTimerDisplay();
+    clearInterval(timerInterval);
+    timerInterval = null;
+    showToast('Time is up! Auto-submitting...', 'info');
+    submitExam(true);
+    return;
+  }
 
-    if (timeRemaining <= 0) {
-      clearInterval(timerInterval);
-      showToast('Time is up! Auto-submitting...', 'info');
-      submitExam();
-      return;
-    }
-
+  if (remaining !== timeRemaining) {
+    timeRemaining = remaining;
     updateTimerDisplay();
 
     // Visual warnings
@@ -255,8 +329,26 @@ function startTimer(seconds) {
     } else if (timeRemaining <= 300) {
       timer.className = 'timer warning';
     }
-  }, 1000);
+  }
 }
+
+function startTimer(deadlineMs) {
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
+  }
+  examDeadlineMs = deadlineMs;
+  checkExamDeadline();
+  if (!isSubmitting) {
+    timerInterval = setInterval(checkExamDeadline, 500);
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && examData && !isSubmitting) {
+    checkExamDeadline();
+  }
+});
 
 function updateTimerDisplay() {
   const min = Math.floor(timeRemaining / 60);
@@ -267,7 +359,7 @@ function updateTimerDisplay() {
 
 // ── Submit ──
 function confirmSubmit() {
-  if (isSubmitting) return; // Prevent opening modal during submission
+  if (isSubmitting || !examData) return; // Prevent opening modal before load or during submission
 
   const total = examData.questions.length;
   const answered = Object.keys(answers).length;
@@ -294,24 +386,26 @@ function setSubmitButtonsState(disabled, text) {
   });
 }
 
-async function submitExam() {
+async function submitExam(isAuto = false) {
   // Prevent double submissions
   if (isSubmitting) return;
   isSubmitting = true;
 
   clearInterval(timerInterval);
+  timerInterval = null;
+  if (saveDebounceTimeout) {
+    clearTimeout(saveDebounceTimeout);
+    saveDebounceTimeout = null;
+  }
   closeConfirmModal();
   setSubmitButtonsState(true, 'Submitting...');
 
   try {
-    const formattedAnswers = Object.entries(answers).map(([questionId, selectedAnswer]) => ({
-      questionId,
-      selectedAnswer
-    }));
+    const formattedAnswers = getFormattedAnswers();
 
     const data = await apiRequest(`/api/student/exams/${examId}/submit`, {
       method: 'POST',
-      body: JSON.stringify({ answers: formattedAnswers })
+      body: JSON.stringify({ answers: formattedAnswers, autoSubmit: isAuto })
     });
 
     // Show result modal
@@ -320,6 +414,10 @@ async function submitExam() {
       throw new Error('Invalid response from server. Please contact your examiner.');
     }
 
+    const attemptLine = (result.maxAttempts || 1) > 1
+      ? `<p style="color: var(--text-secondary); margin-top: 12px; font-size: 0.9rem;">Attempt ${result.attemptNumber || 1} of ${result.maxAttempts}</p>`
+      : '';
+
     const resultContent = document.getElementById('resultContent');
     resultContent.innerHTML = `
       <div style="font-size: 3rem; margin-bottom: 16px;">${result.passed ? '🎉' : '😔'}</div>
@@ -327,6 +425,7 @@ async function submitExam() {
       <div class="result-status ${result.passed ? 'passed' : 'failed'}">
         ${result.passed ? 'PASSED' : 'FAILED'}
       </div>
+      ${attemptLine}
       <div class="result-details" style="margin-top: 24px;">
         <div class="result-detail-item">
           <div class="result-detail-value">${result.score}</div>
@@ -364,9 +463,16 @@ function escapeHtml(str) {
   return div.innerHTML;
 }
 
+// Flush pending answers when leaving/closing page so server auto-submit has latest answers
+window.addEventListener('pagehide', () => {
+  if (examData && !isSubmitting && !document.getElementById('resultModal').classList.contains('active')) {
+    persistAnswers(true);
+  }
+});
+
 // Warn before leaving
 window.addEventListener('beforeunload', (e) => {
-  if (examData && !document.getElementById('resultModal').classList.contains('active')) {
+  if (examData && !isSubmitting && !document.getElementById('resultModal').classList.contains('active')) {
     e.preventDefault();
     e.returnValue = '';
   }

@@ -69,7 +69,7 @@ function renderResult(result) {
       <div style="font-size: 3rem; margin-bottom: 8px;">${result.passed ? '🎉' : '😔'}</div>
       <h2 style="margin-bottom: 4px;">${escapeHtml(exam.title)}</h2>
       <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 24px;">
-        Submitted on ${new Date(result.createdAt).toLocaleString()}
+        ${(exam.maxAttempts || 1) > 1 ? `Attempt #${result.attemptNumber || 1} • ` : ''}Submitted on ${new Date(result.createdAt).toLocaleString()}
       </p>
       <div class="result-score">${result.percentage}%</div>
       <div class="result-status ${result.passed ? 'passed' : 'failed'}">

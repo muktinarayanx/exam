@@ -2,7 +2,9 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const mongoose = require('mongoose');
 const connectDB = require('./config/db');
+const { finalizeExpiredAttempts } = require('./utils/examSubmission');
 
 const app = express();
 
@@ -85,3 +87,12 @@ const PORT = process.env.PORT || 5000;
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`\n🚀 Exam Platform running on http://0.0.0.0:${PORT}\n`);
 });
+
+// Periodically auto-submit any active attempts whose time has expired
+setInterval(() => {
+  if (mongoose.connection.readyState === 1) {
+    finalizeExpiredAttempts().catch(err => {
+      console.error('❌ Background attempt auto-submit error:', err.message);
+    });
+  }
+}, 60 * 1000).unref();

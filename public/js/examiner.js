@@ -100,6 +100,7 @@ function renderExams() {
       <div class="exam-meta">
         <span class="exam-meta-item">⏱ ${exam.duration} min</span>
         <span class="exam-meta-item">❓ ${exam.questions ? exam.questions.length : 0} questions</span>
+        <span class="exam-meta-item">🔄 ${exam.maxAttempts || 1} ${(exam.maxAttempts || 1) === 1 ? 'chance' : 'chances'}</span>
         <span class="exam-meta-item">📅 ${new Date(exam.createdAt).toLocaleDateString()}</span>
         ${exam.scheduledStart
           ? `<span class="exam-meta-item">🕐 Starts: ${new Date(exam.scheduledStart).toLocaleString()}</span>`
@@ -124,6 +125,7 @@ function openCreateExamModal() {
   questionCount = 0;
   document.getElementById('questionsContainer').innerHTML = '';
   document.getElementById('createExamForm').reset();
+  document.getElementById('examMaxAttempts').value = 1;
   document.getElementById('examModalTitle').textContent = '📝 Create New Exam';
   document.getElementById('examSubmitBtn').textContent = 'Create Exam';
   addQuestion(); // Start with 1 question
@@ -154,6 +156,7 @@ async function openEditExamModal(examId) {
     document.getElementById('examTitle').value = exam.title || '';
     document.getElementById('examDuration').value = exam.duration || '';
     document.getElementById('examDescription').value = exam.description || '';
+    document.getElementById('examMaxAttempts').value = exam.maxAttempts || 1;
 
     if (exam.scheduledStart) {
       // Format for datetime-local input (YYYY-MM-DDTHH:MM)
@@ -308,9 +311,15 @@ async function submitExam() {
   const duration = parseInt(document.getElementById('examDuration').value);
   const description = document.getElementById('examDescription').value.trim();
   const scheduledStartVal = document.getElementById('examScheduledStart').value;
+  const maxAttempts = parseInt(document.getElementById('examMaxAttempts').value, 10);
 
   if (!title || !duration) {
     showToast('Please fill in the exam title and duration.', 'error');
+    return;
+  }
+
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+    showToast('Allowed attempts must be at least 1.', 'error');
     return;
   }
 
@@ -368,14 +377,14 @@ async function submitExam() {
       // Update existing exam
       await apiRequest(`/api/exams/${editingExamId}`, {
         method: 'PUT',
-        body: JSON.stringify({ title, description, duration, scheduledStart, questions })
+        body: JSON.stringify({ title, description, duration, scheduledStart, maxAttempts, questions })
       });
       showToast('Exam updated successfully!', 'success');
     } else {
       // Create new exam
       await apiRequest('/api/exams', {
         method: 'POST',
-        body: JSON.stringify({ title, description, duration, scheduledStart, questions })
+        body: JSON.stringify({ title, description, duration, scheduledStart, maxAttempts, questions })
       });
       showToast('Exam created successfully!', 'success');
     }
@@ -435,7 +444,7 @@ async function viewResults(examId) {
         <div style="margin-bottom: 20px;">
           <h3 style="margin-bottom: 8px;">${escapeHtml(data.exam.title)}</h3>
           <div class="exam-meta">
-            <span class="exam-meta-item">👥 ${data.results.length} students</span>
+            <span class="exam-meta-item">👥 ${data.results.length} submissions</span>
             <span class="exam-meta-item">📊 Avg: ${avgScore}%</span>
             <span class="exam-meta-item">✅ ${passCount} passed</span>
           </div>
@@ -446,6 +455,7 @@ async function viewResults(examId) {
               <th>#</th>
               <th>Student</th>
               <th>Email</th>
+              <th>Attempt</th>
               <th>Score</th>
               <th>%</th>
               <th>Status</th>
@@ -457,6 +467,7 @@ async function viewResults(examId) {
                 <td>${i + 1}</td>
                 <td style="font-weight: 500;">${escapeHtml(r.student.name)}</td>
                 <td style="color: var(--text-muted);">${escapeHtml(r.student.email)}</td>
+                <td>#${r.attemptNumber || 1}</td>
                 <td>${r.score}/${r.totalMarks}</td>
                 <td style="font-weight: 600;">${r.percentage}%</td>
                 <td><span class="badge ${r.passed ? 'badge-passed' : 'badge-failed'}">${r.passed ? 'Passed' : 'Failed'}</span></td>

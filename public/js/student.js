@@ -65,11 +65,13 @@ function showTab(tab) {
 }
 
 // ── Server Clock Sync & Countdown Tracking ──
+const EXAM_WINDOW_MS = 4 * 60 * 60 * 1000;
 let loadedExams = [];
 let syncedServerBaseMs = Date.now();
 let syncedPerfBaseMs = performance.now();
 const activeCountdowns = new Set();
 let refreshTimerId = null;
+let windowEndTimerId = null;
 
 function syncServerClock(serverTimeIso) {
   if (!serverTimeIso) return;
@@ -91,6 +93,10 @@ function clearAllCountdowns() {
     clearTimeout(refreshTimerId);
     refreshTimerId = null;
   }
+  if (windowEndTimerId) {
+    clearTimeout(windowEndTimerId);
+    windowEndTimerId = null;
+  }
 }
 
 // ── Load Available Exams ──
@@ -104,7 +110,7 @@ async function loadExams() {
 
     const grid = document.getElementById('examsGrid');
 
-    const available = exams.filter(e => !e.attempted).length;
+    const available = exams.filter(e => e.status === 'live' || e.status === 'scheduled').length;
     const completed = exams.filter(e => e.attempted).length;
     document.getElementById('statAvailable').textContent = available;
     document.getElementById('statCompleted').textContent = completed;
@@ -143,30 +149,41 @@ async function loadExams() {
           badgeHtml = '<span class="badge badge-active">Available</span>';
       }
 
-      // Scheduled time info
+      // Scheduled time info (4-hour availability/submission window from scheduledStart)
       let scheduleInfo = '';
       if (exam.scheduledStart) {
         const startTime = new Date(exam.scheduledStart);
-        const endTime = new Date(startTime.getTime() + exam.duration * 60000);
+        const endTime = exam.windowEnd ? new Date(exam.windowEnd) : new Date(startTime.getTime() + EXAM_WINDOW_MS);
         scheduleInfo = `
           <span class="exam-meta-item">🕐 Starts: ${startTime.toLocaleString()}</span>
-          <span class="exam-meta-item">🏁 Ends: ${endTime.toLocaleString()}</span>
+          <span class="exam-meta-item">🏁 Window Ends: ${endTime.toLocaleString()}</span>
         `;
       }
 
       // Footer action based on status
       let footerHtml = '';
+      const attemptsUsed = exam.attemptsUsed || 0;
+      const maxAttempts = exam.maxAttempts || 1;
+      const latestResultId = exam.latestResultId || exam.resultId;
+
       switch (exam.status) {
         case 'attempted':
-          footerHtml = `<span style="color: var(--text-muted); font-size: 0.85rem;">Already attempted</span>
-               <a href="/results.html?id=${exam.resultId}" class="btn btn-ghost btn-sm">📋 Review Answers</a>`;
+          footerHtml = `<span style="color: var(--text-muted); font-size: 0.85rem;">${maxAttempts > 1 ? `Used ${attemptsUsed}/${maxAttempts} attempts` : 'Already attempted'}</span>
+               ${latestResultId ? `<a href="/results.html?id=${latestResultId}" class="btn btn-ghost btn-sm">📋 Review Answers</a>` : ''}`;
           break;
         case 'scheduled':
           footerHtml = `<span style="color: var(--accent-purple); font-size: 0.85rem;" id="countdown-${exam._id}">⏳ Starting soon...</span>`;
           break;
-        case 'live':
-          footerHtml = `<button class="btn btn-primary btn-sm" onclick="startExam('${exam._id}')">🔴 Start Now →</button>`;
+        case 'live': {
+          const actionLabel = exam.inProgress
+            ? `🔴 Resume Attempt ${attemptsUsed + 1} →`
+            : (attemptsUsed > 0
+              ? `🔄 Retake (${attemptsUsed}/${maxAttempts}) →`
+              : '🔴 Start Now →');
+          footerHtml = `<button class="btn btn-primary btn-sm" onclick="startExam('${exam._id}')">${actionLabel}</button>
+               ${attemptsUsed > 0 && latestResultId ? `<a href="/results.html?id=${latestResultId}" class="btn btn-ghost btn-sm">📋 Last Result</a>` : ''}`;
           break;
+        }
         case 'expired':
           footerHtml = `<span style="color: var(--text-muted); font-size: 0.85rem;">⏰ Exam window has ended</span>`;
           break;
@@ -190,6 +207,7 @@ async function loadExams() {
             <span class="exam-meta-item">⏱ ${exam.duration} min</span>
             <span class="exam-meta-item">❓ ${exam.questionCount} questions</span>
             <span class="exam-meta-item">📝 ${exam.totalMarks} marks</span>
+            <span class="exam-meta-item">🔄 ${attemptsUsed}/${maxAttempts} ${maxAttempts === 1 ? 'attempt' : 'attempts'}</span>
             ${scheduleInfo}
           </div>
           <div class="card-footer">
@@ -203,6 +221,25 @@ async function loadExams() {
     exams.filter(e => e.status === 'scheduled' && e.scheduledStart).forEach(exam => {
       startCountdown(exam._id, new Date(exam.scheduledStart));
     });
+
+    // Refresh dashboard once the earliest live exam's 4-hour window (or active attempt) ends
+    const nextExpiryDelays = exams
+      .filter(e => e.status === 'live')
+      .map(e => {
+        const endMs = e.inProgress && e.attemptExpiresAt
+          ? new Date(e.attemptExpiresAt).getTime()
+          : (e.windowEnd ? new Date(e.windowEnd).getTime() : null);
+        return endMs ? endMs - getSyncedNowMs() : null;
+      })
+      .filter(d => d !== null && d > 0 && d <= 2147483000);
+
+    if (nextExpiryDelays.length > 0) {
+      const soonestMs = Math.min(...nextExpiryDelays) + 1000;
+      windowEndTimerId = setTimeout(() => {
+        windowEndTimerId = null;
+        loadExams();
+      }, soonestMs);
+    }
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -258,11 +295,24 @@ function startExam(examId) {
   const exam = loadedExams.find(e => e._id === examId);
   if (exam && exam.scheduledStart) {
     const startMs = new Date(exam.scheduledStart).getTime();
-    if (getSyncedNowMs() < startMs) {
+    const endMs = exam.windowEnd ? new Date(exam.windowEnd).getTime() : (startMs + EXAM_WINDOW_MS);
+    const nowMs = getSyncedNowMs();
+
+    if (nowMs < startMs) {
       showToast(`Exam has not started yet. It starts at ${new Date(startMs).toLocaleString()}.`, 'error');
       loadExams();
       return;
     }
+    if (nowMs > endMs) {
+      showToast('Exam submission window has expired.', 'error');
+      loadExams();
+      return;
+    }
+  }
+
+  if (exam && exam.inProgress) {
+    window.location.href = `/take-exam.html?id=${examId}`;
+    return;
   }
 
   if (confirm('Are you ready to start this exam? The timer will begin immediately.')) {
@@ -299,6 +349,7 @@ async function loadResults() {
           <tr>
             <th>#</th>
             <th>Exam</th>
+            <th>Attempt</th>
             <th>Score</th>
             <th>Percentage</th>
             <th>Status</th>
@@ -311,6 +362,7 @@ async function loadResults() {
             <tr>
               <td>${i + 1}</td>
               <td style="font-weight: 500;">${escapeHtml(r.exam?.title || 'Unknown')}</td>
+              <td>#${r.attemptNumber || 1}</td>
               <td>${r.score}/${r.totalMarks}</td>
               <td style="font-weight: 600;">${r.percentage}%</td>
               <td><span class="badge ${r.passed ? 'badge-passed' : 'badge-failed'}">${r.passed ? 'Passed' : 'Failed'}</span></td>

@@ -30,10 +30,15 @@ const resultSchema = new mongoose.Schema({
   passed: {
     type: Boolean,
     required: true
+  },
+  attemptNumber: {
+    type: Number,
+    default: 1,
+    min: 1
   }
 }, { timestamps: true });
 
-// Prevent duplicate submissions
-resultSchema.index({ student: 1, exam: 1 }, { unique: true });
+// Prevent duplicate submissions for the same attempt while allowing multiple chances
+resultSchema.index({ student: 1, exam: 1, attemptNumber: 1 }, { unique: true });
 
 module.exports = mongoose.model('Result', resultSchema);

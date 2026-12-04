@@ -1,50 +1,47 @@
 const express = require('express');
 const Exam = require('../models/Exam');
 const Result = require('../models/Result');
+const Attempt = require('../models/Attempt');
 const User = require('../models/User');
 const { authenticate, authorize } = require('../middleware/auth');
-const { sendResultEmail } = require('../utils/mailer');
+const {
+  getExamScheduleState,
+  sanitizeAnswers,
+  createOrGetResult,
+  finalizeExpiredAttempts
+} = require('../utils/examSubmission');
 
 const router = express.Router();
 
 // All routes require student role
 router.use(authenticate, authorize('student'));
 
-// Compute server-authoritative schedule state for an exam
-function getExamScheduleState(exam, now = new Date(), graceMinutes = 0) {
-  if (!exam.scheduledStart) {
-    return { status: 'unscheduled', startTime: null, endTime: null };
-  }
-
-  const startTime = new Date(exam.scheduledStart);
-  if (Number.isNaN(startTime.getTime())) {
-    return { status: 'unscheduled', startTime: null, endTime: null };
-  }
-
-  const endTime = new Date(startTime.getTime() + (exam.duration + graceMinutes) * 60000);
-  const nowMs = now.getTime();
-
-  if (nowMs < startTime.getTime()) {
-    return { status: 'scheduled', startTime, endTime };
-  }
-  if (nowMs > endTime.getTime()) {
-    return { status: 'expired', startTime, endTime };
-  }
-  return { status: 'live', startTime, endTime };
-}
-
 // GET /api/student/exams — Get available and attempted exams for students
 router.get('/exams', async (req, res) => {
   try {
+    // Auto-submit any expired active attempts for this student first
+    await finalizeExpiredAttempts({ student: req.user._id });
+
     // Get all valid examiner IDs (only show exams from existing examiners)
     const validExaminers = await User.find({ role: 'examiner' }).select('_id');
     const validExaminerIds = validExaminers.map(e => e._id);
 
-    // Get student's attempted exam results
-    const results = await Result.find({ student: req.user._id }).select('exam _id');
-    const attemptedMap = {};
-    results.forEach(r => { attemptedMap[r.exam.toString()] = r._id.toString(); });
+    // Get student's attempted exam results (latest first)
+    const results = await Result.find({ student: req.user._id })
+      .select('exam _id attemptNumber createdAt')
+      .sort({ createdAt: -1 });
+    const resultsByExam = {};
+    results.forEach(r => {
+      const key = r.exam.toString();
+      if (!resultsByExam[key]) resultsByExam[key] = [];
+      resultsByExam[key].push(r);
+    });
     const attemptedExamIds = results.map(r => r.exam);
+
+    // Get student's active in-progress attempts
+    const activeAttempts = await Attempt.find({ student: req.user._id }).select('exam expiresAt');
+    const attemptMap = {};
+    activeAttempts.forEach(a => { attemptMap[a.exam.toString()] = a; });
 
     // Fetch active exams from valid examiners + any exams the student has attempted
     const exams = await Exam.find({
@@ -53,18 +50,33 @@ router.get('/exams', async (req, res) => {
         { _id: { $in: attemptedExamIds } }
       ]
     })
-      .select('title description duration questions createdAt scheduledStart isActive')
+      .select('title description duration questions createdAt scheduledStart isActive maxAttempts')
       .sort({ createdAt: -1 });
 
     const now = new Date();
 
     const examsWithStatus = exams.map(exam => {
+      const examIdStr = exam._id.toString();
+      const examResults = resultsByExam[examIdStr] || [];
+      const attemptsUsed = examResults.length;
+      const maxAttempts = exam.maxAttempts || 1;
+      const remainingAttempts = Math.max(0, maxAttempts - attemptsUsed);
+      const latestResultId = examResults[0] ? examResults[0]._id.toString() : null;
+
       // If exam is not active and not attempted, skip it
-      if (!exam.isActive && !attemptedMap[exam._id.toString()]) {
+      if (!exam.isActive && attemptsUsed === 0) {
         return null;
       }
 
       const schedule = getExamScheduleState(exam, now);
+      const activeAttempt = attemptMap[examIdStr] || null;
+
+      let status = schedule.status;
+      if (remainingAttempts === 0) {
+        status = 'attempted';
+      } else if (attemptsUsed > 0 && (!exam.isActive || schedule.status === 'expired')) {
+        status = 'attempted';
+      }
 
       return {
         _id: exam._id,
@@ -72,12 +84,19 @@ router.get('/exams', async (req, res) => {
         description: exam.description,
         duration: exam.duration,
         scheduledStart: schedule.startTime,
+        windowEnd: schedule.windowEndTime,
         questionCount: exam.questions.length,
         totalMarks: exam.questions.reduce((sum, q) => sum + (q.marks || 1), 0),
         createdAt: exam.createdAt,
-        attempted: !!attemptedMap[exam._id.toString()],
-        resultId: attemptedMap[exam._id.toString()] || null,
-        status: attemptedMap[exam._id.toString()] ? 'attempted' : schedule.status
+        attempted: attemptsUsed > 0,
+        attemptsUsed,
+        maxAttempts,
+        remainingAttempts,
+        inProgress: !!activeAttempt && remainingAttempts > 0 && schedule.status === 'live' && exam.isActive,
+        attemptExpiresAt: activeAttempt ? activeAttempt.expiresAt : null,
+        latestResultId,
+        resultId: latestResultId,
+        status
       };
     }).filter(Boolean); // Remove null entries
 
@@ -90,7 +109,7 @@ router.get('/exams', async (req, res) => {
   }
 });
 
-// GET /api/student/exams/:id — Get exam questions (without correct answers)
+// GET /api/student/exams/:id — Get exam questions (without correct answers) and start/resume attempt
 router.get('/exams/:id', async (req, res) => {
   try {
     const exam = await Exam.findOne({ _id: req.params.id, isActive: true });
@@ -98,7 +117,7 @@ router.get('/exams/:id', async (req, res) => {
       return res.status(404).json({ message: 'Exam not found or not active.' });
     }
 
-    // Enforce scheduled start time on the server
+    // Enforce scheduled start time and 4-hour availability window on the server
     const now = new Date();
     const schedule = getExamScheduleState(exam, now);
 
@@ -123,10 +142,62 @@ router.get('/exams/:id', async (req, res) => {
       });
     }
 
-    // Check if already attempted
-    const existingResult = await Result.findOne({ student: req.user._id, exam: exam._id });
-    if (existingResult) {
-      return res.status(400).json({ message: 'You have already attempted this exam.' });
+    const maxAttempts = exam.maxAttempts || 1;
+    const completedCount = await Result.countDocuments({ student: req.user._id, exam: exam._id });
+
+    // Find existing attempt or create one with server-enforced deadline
+    let attempt = await Attempt.findOne({ student: req.user._id, exam: exam._id });
+    if (attempt) {
+      if (now.getTime() >= new Date(attempt.expiresAt).getTime()) {
+        const { result } = await createOrGetResult({
+          studentId: req.user._id,
+          studentEmail: req.user.email,
+          studentName: req.user.name,
+          exam,
+          answers: attempt.answers || [],
+          attemptNumber: attempt.attemptNumber || (completedCount + 1)
+        });
+        return res.status(400).json({
+          message: 'Your exam time expired and your answers were auto-submitted.',
+          autoSubmitted: true,
+          resultId: result._id
+        });
+      }
+    } else {
+      if (completedCount >= maxAttempts) {
+        return res.status(400).json({
+          message: maxAttempts === 1
+            ? 'You have already attempted this exam.'
+            : `You have used all ${maxAttempts} allowed attempts for this exam.`
+        });
+      }
+
+      const attemptEndMs = now.getTime() + exam.duration * 60000;
+      const expiresAt = new Date(Math.min(attemptEndMs, schedule.windowEndTime.getTime()));
+      const attemptNumber = completedCount + 1;
+
+      try {
+        attempt = await Attempt.findOneAndUpdate(
+          { student: req.user._id, exam: exam._id },
+          {
+            $setOnInsert: {
+              student: req.user._id,
+              exam: exam._id,
+              startedAt: now,
+              expiresAt,
+              attemptNumber,
+              answers: []
+            }
+          },
+          { upsert: true, new: true }
+        );
+      } catch (upsertErr) {
+        if (upsertErr && upsertErr.code === 11000) {
+          attempt = await Attempt.findOne({ student: req.user._id, exam: exam._id });
+        } else {
+          throw upsertErr;
+        }
+      }
     }
 
     // Strip correct answers
@@ -144,9 +215,55 @@ router.get('/exams/:id', async (req, res) => {
       description: exam.description,
       duration: exam.duration,
       scheduledStart: schedule.startTime,
+      windowEnd: schedule.windowEndTime,
+      attemptStartedAt: attempt.startedAt,
+      attemptExpiresAt: attempt.expiresAt,
+      attemptNumber: attempt.attemptNumber || (completedCount + 1),
+      maxAttempts,
       serverTime: now.toISOString(),
+      savedAnswers: (attempt.answers || []).map(a => ({
+        questionId: String(a.questionId),
+        selectedAnswer: a.selectedAnswer
+      })),
       questions: sanitizedQuestions
     });
+  } catch (err) {
+    res.status(500).json({ message: 'Server error.', error: err.message });
+  }
+});
+
+// PUT /api/student/exams/:id/answers — Auto-save student answers during active attempt
+router.put('/exams/:id/answers', async (req, res) => {
+  try {
+    const exam = await Exam.findOne({ _id: req.params.id, isActive: true });
+    if (!exam) {
+      return res.status(404).json({ message: 'Exam not found or not active.' });
+    }
+
+    const attempt = await Attempt.findOne({ student: req.user._id, exam: exam._id });
+    if (!attempt) {
+      return res.status(400).json({ message: 'No active attempt found.' });
+    }
+
+    const attemptResult = await Result.findOne({
+      student: req.user._id,
+      exam: exam._id,
+      attemptNumber: attempt.attemptNumber || 1
+    });
+    if (attemptResult) {
+      return res.status(400).json({ message: 'Exam already submitted.' });
+    }
+
+    const now = new Date();
+    const schedule = getExamScheduleState(exam, now, 15000);
+    if (schedule.status !== 'live' || now.getTime() > new Date(attempt.expiresAt).getTime() + 15000) {
+      return res.status(403).json({ message: 'Exam time has expired.' });
+    }
+
+    const sanitized = sanitizeAnswers(req.body.answers);
+    await Attempt.updateOne({ _id: attempt._id }, { $set: { answers: sanitized } });
+
+    res.json({ ok: true, serverTime: now.toISOString() });
   } catch (err) {
     res.status(500).json({ message: 'Server error.', error: err.message });
   }
@@ -156,7 +273,8 @@ router.get('/exams/:id', async (req, res) => {
 router.post('/exams/:id/submit', async (req, res) => {
   console.log(`📝 Submit request from: ${req.user?.email} for exam: ${req.params.id}`);
   try {
-    const studentAnswers = req.body.answers || []; // [{ questionId, selectedAnswer }]
+    const studentAnswers = req.body.answers;
+    const isAutoSubmit = !!req.body.autoSubmit;
 
     const exam = await Exam.findOne({ _id: req.params.id, isActive: true });
     if (!exam) {
@@ -164,9 +282,66 @@ router.post('/exams/:id/submit', async (req, res) => {
       return res.status(404).json({ message: 'Exam not found or not active.' });
     }
 
-    // Enforce scheduled window for submission (5 min grace period after end)
+    if (!exam.questions || exam.questions.length === 0) {
+      return res.status(400).json({ message: 'This exam has no questions.' });
+    }
+
+    const maxAttempts = exam.maxAttempts || 1;
+    const attempt = await Attempt.findOne({ student: req.user._id, exam: exam._id });
+    const completedResults = await Result.find({ student: req.user._id, exam: exam._id }).sort({ attemptNumber: -1 });
+
+    let attemptNumber;
+    if (attempt) {
+      attemptNumber = attempt.attemptNumber || (completedResults.length + 1);
+      const existingForAttempt = completedResults.find(r => (r.attemptNumber || 1) === attemptNumber);
+      if (existingForAttempt) {
+        if (isAutoSubmit) {
+          return res.json({
+            message: 'Exam auto-submitted! Results will be emailed to you shortly.',
+            result: {
+              score: existingForAttempt.score,
+              totalMarks: existingForAttempt.totalMarks,
+              percentage: existingForAttempt.percentage,
+              passed: existingForAttempt.passed,
+              attemptNumber,
+              maxAttempts,
+              resultId: existingForAttempt._id
+            }
+          });
+        }
+        return res.status(400).json({ message: 'This attempt has already been submitted.' });
+      }
+    } else {
+      if (completedResults.length >= maxAttempts) {
+        if (isAutoSubmit && completedResults.length > 0) {
+          const latest = completedResults[0];
+          return res.json({
+            message: 'Exam auto-submitted! Results will be emailed to you shortly.',
+            result: {
+              score: latest.score,
+              totalMarks: latest.totalMarks,
+              percentage: latest.percentage,
+              passed: latest.passed,
+              attemptNumber: latest.attemptNumber || 1,
+              maxAttempts,
+              resultId: latest._id
+            }
+          });
+        }
+        console.log(`⚠️ Max attempts reached by ${req.user.email} for exam ${exam.title}`);
+        return res.status(400).json({
+          message: maxAttempts === 1
+            ? 'You have already attempted this exam.'
+            : `You have used all ${maxAttempts} allowed attempts for this exam.`
+        });
+      }
+      attemptNumber = completedResults.length + 1;
+    }
+
     const now = new Date();
-    const schedule = getExamScheduleState(exam, now, 5);
+    // Allow 2-minute network grace only for an in-flight submission from an active attempt
+    const graceMs = attempt ? 2 * 60 * 1000 : 0;
+    const schedule = getExamScheduleState(exam, now, graceMs);
 
     if (schedule.status === 'unscheduled') {
       return res.status(403).json({ message: 'Exam start time has not been scheduled yet.' });
@@ -179,70 +354,59 @@ router.post('/exams/:id/submit', async (req, res) => {
       });
     }
     if (schedule.status === 'expired') {
+      if (attempt) {
+        // Finalize pre-expiry saved answers rather than discarding the student's work
+        const { result } = await createOrGetResult({
+          studentId: req.user._id,
+          studentEmail: req.user.email,
+          studentName: req.user.name,
+          exam,
+          answers: attempt.answers || [],
+          attemptNumber
+        });
+        return res.json({
+          message: 'Exam submission window closed; your saved answers were auto-submitted.',
+          result: {
+            score: result.score,
+            totalMarks: result.totalMarks,
+            percentage: result.percentage,
+            passed: result.passed,
+            attemptNumber,
+            maxAttempts,
+            resultId: result._id
+          }
+        });
+      }
       return res.status(403).json({ message: 'Exam submission window has expired.' });
     }
 
-    // Check if already attempted
-    const existingResult = await Result.findOne({ student: req.user._id, exam: exam._id });
-    if (existingResult) {
-      console.log(`⚠️ Duplicate submission attempt by ${req.user.email} for exam ${exam.title}`);
-      return res.status(400).json({ message: 'You have already attempted this exam.' });
-    }
+    // Within 4-hour window: use submitted answers unless the attempt deadline passed >2 min ago
+    const withinAttemptGrace = !attempt || now.getTime() <= new Date(attempt.expiresAt).getTime() + 2 * 60 * 1000;
+    const answersToGrade = withinAttemptGrace
+      ? (Array.isArray(studentAnswers) ? studentAnswers : (attempt ? attempt.answers : []))
+      : (attempt.answers || []);
 
-    // Grade the exam
-    let score = 0;
-    let totalMarks = 0;
-
-    if (!exam.questions || exam.questions.length === 0) {
-      return res.status(400).json({ message: 'This exam has no questions.' });
-    }
-
-    exam.questions.forEach(question => {
-      const studentAnswer = studentAnswers.find(a => a.questionId === question._id.toString());
-      totalMarks += (question.marks || 1);
-
-      if (studentAnswer && studentAnswer.selectedAnswer === question.correctAnswer) {
-        score += (question.marks || 1);
-      }
+    const { result } = await createOrGetResult({
+      studentId: req.user._id,
+      studentEmail: req.user.email,
+      studentName: req.user.name,
+      exam,
+      answers: answersToGrade,
+      attemptNumber
     });
-
-    const percentage = totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0;
-    const passed = percentage >= 40;
-
-    const result = await Result.create({
-      student: req.user._id,
-      exam: exam._id,
-      answers: studentAnswers,
-      score,
-      totalMarks,
-      percentage,
-      passed
-    });
-
-    console.log(`✅ Exam submitted: ${req.user.email} scored ${score}/${totalMarks} (${percentage}%) on "${exam.title}"`);
-
-    // Send email in background (non-blocking so result shows instantly)
-    console.log(`📧 Sending result email to: ${req.user.email} (${req.user.name})`);
-    sendResultEmail(
-      req.user.email,
-      req.user.name,
-      exam.title,
-      score,
-      totalMarks,
-      percentage,
-      passed
-    ).then(sent => {
-      if (sent) console.log(`✅ Email sent to ${req.user.email}`);
-      else console.error(`❌ Email send returned false for: ${req.user.email}`);
-    }).catch(err => console.error(`❌ Email send failed for ${req.user.email}:`, err.message));
 
     res.json({
-      message: 'Exam submitted successfully! Results will be emailed to you shortly.',
+      message: isAutoSubmit
+        ? 'Time expired! Exam auto-submitted. Results will be emailed to you shortly.'
+        : 'Exam submitted successfully! Results will be emailed to you shortly.',
       result: {
-        score,
-        totalMarks,
-        percentage,
-        passed
+        score: result.score,
+        totalMarks: result.totalMarks,
+        percentage: result.percentage,
+        passed: result.passed,
+        attemptNumber,
+        maxAttempts,
+        resultId: result._id
       }
     });
   } catch (err) {
@@ -254,8 +418,10 @@ router.post('/exams/:id/submit', async (req, res) => {
 // GET /api/student/results — Get all results for this student
 router.get('/results', async (req, res) => {
   try {
+    await finalizeExpiredAttempts({ student: req.user._id });
+
     const results = await Result.find({ student: req.user._id })
-      .populate('exam', 'title description duration')
+      .populate('exam', 'title description duration maxAttempts')
       .sort({ createdAt: -1 });
 
     res.json(results);
@@ -267,6 +433,8 @@ router.get('/results', async (req, res) => {
 // GET /api/student/results/:id — Get detailed result
 router.get('/results/:id', async (req, res) => {
   try {
+    await finalizeExpiredAttempts({ student: req.user._id });
+
     const result = await Result.findOne({ _id: req.params.id, student: req.user._id })
       .populate('exam');
 
