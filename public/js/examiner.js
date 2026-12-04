@@ -101,7 +101,9 @@ function renderExams() {
         <span class="exam-meta-item">⏱ ${exam.duration} min</span>
         <span class="exam-meta-item">❓ ${exam.questions ? exam.questions.length : 0} questions</span>
         <span class="exam-meta-item">📅 ${new Date(exam.createdAt).toLocaleDateString()}</span>
-        ${exam.scheduledStart ? `<span class="exam-meta-item">🕐 ${new Date(exam.scheduledStart).toLocaleString()}</span>` : ''}
+        ${exam.scheduledStart
+          ? `<span class="exam-meta-item">🕐 Starts: ${new Date(exam.scheduledStart).toLocaleString()}</span>`
+          : `<span class="exam-meta-item" style="color: var(--accent-orange);">⚠️ No start time set (Edit to schedule)</span>`}
       </div>
       <div class="card-footer" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <button class="btn btn-ghost btn-sm" onclick="viewResults('${exam._id}')">📊 Results</button>
@@ -288,18 +290,41 @@ function removeQuestionImage(btn) {
   input.value = '';
 }
 
+function parseLocalDateTimeInput(val) {
+  if (!val) return null;
+  const match = val.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!match) {
+    const fallback = new Date(val);
+    return Number.isNaN(fallback.getTime()) ? null : fallback;
+  }
+  const [, y, m, d, hh, mm, ss] = match;
+  const dt = new Date(Number(y), Number(m) - 1, Number(d), Number(hh), Number(mm), Number(ss || 0), 0);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
 // ── Submit (Create or Update) ──
 async function submitExam() {
   const title = document.getElementById('examTitle').value.trim();
   const duration = parseInt(document.getElementById('examDuration').value);
   const description = document.getElementById('examDescription').value.trim();
   const scheduledStartVal = document.getElementById('examScheduledStart').value;
-  const scheduledStart = scheduledStartVal ? new Date(scheduledStartVal).toISOString() : null;
 
   if (!title || !duration) {
     showToast('Please fill in the exam title and duration.', 'error');
     return;
   }
+
+  if (!scheduledStartVal) {
+    showToast('Please select a scheduled start time.', 'error');
+    return;
+  }
+
+  const parsedStart = parseLocalDateTimeInput(scheduledStartVal);
+  if (!parsedStart) {
+    showToast('Please enter a valid scheduled start time.', 'error');
+    return;
+  }
+  const scheduledStart = parsedStart.toISOString();
 
   const questionBuilders = document.querySelectorAll('.question-builder');
   if (questionBuilders.length === 0) {

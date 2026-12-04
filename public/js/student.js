@@ -64,10 +64,44 @@ function showTab(tab) {
   if (tab === 'results') loadResults();
 }
 
+// ── Server Clock Sync & Countdown Tracking ──
+let loadedExams = [];
+let syncedServerBaseMs = Date.now();
+let syncedPerfBaseMs = performance.now();
+const activeCountdowns = new Set();
+let refreshTimerId = null;
+
+function syncServerClock(serverTimeIso) {
+  if (!serverTimeIso) return;
+  const serverMs = new Date(serverTimeIso).getTime();
+  if (!Number.isNaN(serverMs)) {
+    syncedServerBaseMs = serverMs;
+    syncedPerfBaseMs = performance.now();
+  }
+}
+
+function getSyncedNowMs() {
+  return syncedServerBaseMs + (performance.now() - syncedPerfBaseMs);
+}
+
+function clearAllCountdowns() {
+  activeCountdowns.forEach(id => clearInterval(id));
+  activeCountdowns.clear();
+  if (refreshTimerId) {
+    clearTimeout(refreshTimerId);
+    refreshTimerId = null;
+  }
+}
+
 // ── Load Available Exams ──
 async function loadExams() {
   try {
-    const exams = await apiRequest('/api/student/exams');
+    const data = await apiRequest('/api/student/exams');
+    syncServerClock(data.serverTime);
+    const exams = Array.isArray(data) ? data : (data.exams || []);
+    loadedExams = exams;
+    clearAllCountdowns();
+
     const grid = document.getElementById('examsGrid');
 
     const available = exams.filter(e => !e.attempted).length;
@@ -102,6 +136,9 @@ async function loadExams() {
         case 'expired':
           badgeHtml = '<span class="badge badge-inactive">Expired</span>';
           break;
+        case 'unscheduled':
+          badgeHtml = '<span class="badge badge-inactive">Not Scheduled</span>';
+          break;
         default:
           badgeHtml = '<span class="badge badge-active">Available</span>';
       }
@@ -133,6 +170,9 @@ async function loadExams() {
         case 'expired':
           footerHtml = `<span style="color: var(--text-muted); font-size: 0.85rem;">⏰ Exam window has ended</span>`;
           break;
+        case 'unscheduled':
+          footerHtml = `<span style="color: var(--text-muted); font-size: 0.85rem;">⏳ Waiting for start time</span>`;
+          break;
         default:
           footerHtml = `<button class="btn btn-primary btn-sm" onclick="startExam('${exam._id}')">Start Exam →</button>`;
       }
@@ -159,8 +199,8 @@ async function loadExams() {
       `;
     }).join('');
 
-    // Start countdowns for scheduled exams
-    exams.filter(e => e.status === 'scheduled').forEach(exam => {
+    // Start server-synced countdowns for scheduled exams
+    exams.filter(e => e.status === 'scheduled' && e.scheduledStart).forEach(exam => {
       startCountdown(exam._id, new Date(exam.scheduledStart));
     });
   } catch (err) {
@@ -168,24 +208,36 @@ async function loadExams() {
   }
 }
 
-// ── Countdown Timer ──
+// ── Countdown Timer (synced with server time) ──
 function startCountdown(examId, startTime) {
   const el = document.getElementById(`countdown-${examId}`);
   if (!el) return;
 
+  const startMs = startTime.getTime();
+  let intervalId = null;
+
   const update = () => {
-    const now = new Date();
-    const diff = startTime - now;
+    const diff = startMs - getSyncedNowMs();
 
     if (diff <= 0) {
+      if (intervalId) {
+        clearInterval(intervalId);
+        activeCountdowns.delete(intervalId);
+      }
       el.innerHTML = '🔴 Exam is LIVE! Refreshing...';
-      setTimeout(() => loadExams(), 1500);
+      if (!refreshTimerId) {
+        refreshTimerId = setTimeout(() => {
+          refreshTimerId = null;
+          loadExams();
+        }, 500);
+      }
       return;
     }
 
-    const hours = Math.floor(diff / 3600000);
-    const mins = Math.floor((diff % 3600000) / 60000);
-    const secs = Math.floor((diff % 60000) / 1000);
+    const totalSecs = Math.ceil(diff / 1000);
+    const hours = Math.floor(totalSecs / 3600);
+    const mins = Math.floor((totalSecs % 3600) / 60);
+    const secs = totalSecs % 60;
 
     let timeStr = '';
     if (hours > 0) timeStr += `${hours}h `;
@@ -195,11 +247,24 @@ function startCountdown(examId, startTime) {
   };
 
   update();
-  setInterval(update, 1000);
+  if (startMs - getSyncedNowMs() > 0) {
+    intervalId = setInterval(update, 1000);
+    activeCountdowns.add(intervalId);
+  }
 }
 
 // ── Start Exam ──
 function startExam(examId) {
+  const exam = loadedExams.find(e => e._id === examId);
+  if (exam && exam.scheduledStart) {
+    const startMs = new Date(exam.scheduledStart).getTime();
+    if (getSyncedNowMs() < startMs) {
+      showToast(`Exam has not started yet. It starts at ${new Date(startMs).toLocaleString()}.`, 'error');
+      loadExams();
+      return;
+    }
+  }
+
   if (confirm('Are you ready to start this exam? The timer will begin immediately.')) {
     window.location.href = `/take-exam.html?id=${examId}`;
   }

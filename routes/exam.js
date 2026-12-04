@@ -8,29 +8,45 @@ const router = express.Router();
 // All routes require examiner role
 router.use(authenticate, authorize('examiner'));
 
-// POST /api/exams — Create a new exam
-router.post('/', async (req, res) => {
-  try {
-    const { title, description, duration, questions, scheduledStart } = req.body;
+// Validate exam payload and parse scheduledStart
+function validateExamPayload({ title, description, duration, questions, scheduledStart }) {
+  if (!title || !duration || !scheduledStart || !questions || questions.length === 0) {
+    return { error: 'Title, duration, scheduled start time, and at least one question are required.' };
+  }
 
-    if (!title || !duration || !questions || questions.length === 0) {
-      return res.status(400).json({ message: 'Title, duration, and at least one question are required.' });
+  const parsedStart = new Date(scheduledStart);
+  if (Number.isNaN(parsedStart.getTime())) {
+    return { error: 'Invalid scheduled start time.' };
+  }
+
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i];
+    if (!q.questionText || !q.options || q.options.length !== 4 || q.correctAnswer === undefined) {
+      return { error: `Question ${i + 1} is invalid. Needs text, 4 options, and a correct answer.` };
     }
+  }
 
-    // Validate questions
-    for (let i = 0; i < questions.length; i++) {
-      const q = questions[i];
-      if (!q.questionText || !q.options || q.options.length !== 4 || q.correctAnswer === undefined) {
-        return res.status(400).json({ message: `Question ${i + 1} is invalid. Needs text, 4 options, and a correct answer.` });
-      }
-    }
-
-    const exam = await Exam.create({
+  return {
+    data: {
       title,
       description: description || '',
       duration,
-      scheduledStart: scheduledStart || null,
-      questions,
+      scheduledStart: parsedStart,
+      questions
+    }
+  };
+}
+
+// POST /api/exams — Create a new exam
+router.post('/', async (req, res) => {
+  try {
+    const validation = validateExamPayload(req.body);
+    if (validation.error) {
+      return res.status(400).json({ message: validation.error });
+    }
+
+    const exam = await Exam.create({
+      ...validation.data,
       createdBy: req.user._id
     });
 
@@ -92,26 +108,12 @@ router.put('/:id', async (req, res) => {
       return res.status(404).json({ message: 'Exam not found.' });
     }
 
-    const { title, description, duration, questions, scheduledStart } = req.body;
-
-    if (!title || !duration || !questions || questions.length === 0) {
-      return res.status(400).json({ message: 'Title, duration, and at least one question are required.' });
+    const validation = validateExamPayload(req.body);
+    if (validation.error) {
+      return res.status(400).json({ message: validation.error });
     }
 
-    // Validate questions
-    for (let i = 0; i < questions.length; i++) {
-      const q = questions[i];
-      if (!q.questionText || !q.options || q.options.length !== 4 || q.correctAnswer === undefined) {
-        return res.status(400).json({ message: `Question ${i + 1} is invalid. Needs text, 4 options, and a correct answer.` });
-      }
-    }
-
-    exam.title = title;
-    exam.description = description || '';
-    exam.duration = duration;
-    exam.scheduledStart = scheduledStart || null;
-    exam.questions = questions;
-
+    Object.assign(exam, validation.data);
     await exam.save();
 
     res.json({ message: 'Exam updated successfully!', exam });
@@ -128,8 +130,14 @@ router.put('/:id/toggle', async (req, res) => {
       return res.status(404).json({ message: 'Exam not found.' });
     }
 
+    if (!exam.isActive && !exam.scheduledStart) {
+      return res.status(400).json({
+        message: 'Please edit this exam to set a scheduled start time before activating it.'
+      });
+    }
+
     exam.isActive = !exam.isActive;
-    await exam.save();
+    await exam.save({ validateModifiedOnly: true });
 
     res.json({ message: `Exam ${exam.isActive ? 'activated' : 'deactivated'}.`, isActive: exam.isActive });
   } catch (err) {

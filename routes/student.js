@@ -10,6 +10,29 @@ const router = express.Router();
 // All routes require student role
 router.use(authenticate, authorize('student'));
 
+// Compute server-authoritative schedule state for an exam
+function getExamScheduleState(exam, now = new Date(), graceMinutes = 0) {
+  if (!exam.scheduledStart) {
+    return { status: 'unscheduled', startTime: null, endTime: null };
+  }
+
+  const startTime = new Date(exam.scheduledStart);
+  if (Number.isNaN(startTime.getTime())) {
+    return { status: 'unscheduled', startTime: null, endTime: null };
+  }
+
+  const endTime = new Date(startTime.getTime() + (exam.duration + graceMinutes) * 60000);
+  const nowMs = now.getTime();
+
+  if (nowMs < startTime.getTime()) {
+    return { status: 'scheduled', startTime, endTime };
+  }
+  if (nowMs > endTime.getTime()) {
+    return { status: 'expired', startTime, endTime };
+  }
+  return { status: 'live', startTime, endTime };
+}
+
 // GET /api/student/exams — Get available and attempted exams for students
 router.get('/exams', async (req, res) => {
   try {
@@ -36,43 +59,32 @@ router.get('/exams', async (req, res) => {
     const now = new Date();
 
     const examsWithStatus = exams.map(exam => {
-      let status = 'available';
-      let scheduledStart = exam.scheduledStart ? exam.scheduledStart : null;
-      
       // If exam is not active and not attempted, skip it
       if (!exam.isActive && !attemptedMap[exam._id.toString()]) {
         return null;
       }
 
-      if (scheduledStart) {
-        const startTime = new Date(scheduledStart);
-        const endTime = new Date(startTime.getTime() + exam.duration * 60000);
-        
-        if (now < startTime) {
-          status = 'scheduled'; // Not started yet
-        } else if (now > endTime) {
-          status = 'expired'; // Time window passed
-        } else {
-          status = 'live'; // Currently running
-        }
-      }
+      const schedule = getExamScheduleState(exam, now);
 
       return {
         _id: exam._id,
         title: exam.title,
         description: exam.description,
         duration: exam.duration,
-        scheduledStart: scheduledStart,
+        scheduledStart: schedule.startTime,
         questionCount: exam.questions.length,
         totalMarks: exam.questions.reduce((sum, q) => sum + (q.marks || 1), 0),
         createdAt: exam.createdAt,
         attempted: !!attemptedMap[exam._id.toString()],
         resultId: attemptedMap[exam._id.toString()] || null,
-        status: attemptedMap[exam._id.toString()] ? 'attempted' : status
+        status: attemptedMap[exam._id.toString()] ? 'attempted' : schedule.status
       };
     }).filter(Boolean); // Remove null entries
 
-    res.json(examsWithStatus);
+    res.json({
+      serverTime: now.toISOString(),
+      exams: examsWithStatus
+    });
   } catch (err) {
     res.status(500).json({ message: 'Server error.', error: err.message });
   }
@@ -86,18 +98,29 @@ router.get('/exams/:id', async (req, res) => {
       return res.status(404).json({ message: 'Exam not found or not active.' });
     }
 
-    // Check scheduling
-    if (exam.scheduledStart) {
-      const now = new Date();
-      const startTime = new Date(exam.scheduledStart);
-      const endTime = new Date(startTime.getTime() + exam.duration * 60000);
+    // Enforce scheduled start time on the server
+    const now = new Date();
+    const schedule = getExamScheduleState(exam, now);
 
-      if (now < startTime) {
-        return res.status(403).json({ message: `Exam has not started yet. It starts at ${startTime.toLocaleString()}.` });
-      }
-      if (now > endTime) {
-        return res.status(403).json({ message: 'Exam window has expired. You can no longer take this exam.' });
-      }
+    if (schedule.status === 'unscheduled') {
+      return res.status(403).json({
+        message: 'Exam start time has not been scheduled yet.',
+        serverTime: now.toISOString()
+      });
+    }
+    if (schedule.status === 'scheduled') {
+      return res.status(403).json({
+        message: 'Exam has not started yet.',
+        examTitle: exam.title,
+        scheduledStart: schedule.startTime.toISOString(),
+        serverTime: now.toISOString()
+      });
+    }
+    if (schedule.status === 'expired') {
+      return res.status(403).json({
+        message: 'Exam window has expired. You can no longer take this exam.',
+        serverTime: now.toISOString()
+      });
     }
 
     // Check if already attempted
@@ -120,6 +143,8 @@ router.get('/exams/:id', async (req, res) => {
       title: exam.title,
       description: exam.description,
       duration: exam.duration,
+      scheduledStart: schedule.startTime,
+      serverTime: now.toISOString(),
       questions: sanitizedQuestions
     });
   } catch (err) {
@@ -139,19 +164,22 @@ router.post('/exams/:id/submit', async (req, res) => {
       return res.status(404).json({ message: 'Exam not found or not active.' });
     }
 
-    // Check scheduling for submission
-    if (exam.scheduledStart) {
-      const now = new Date();
-      const startTime = new Date(exam.scheduledStart);
-      // Allow a 5 min grace period for submission after window ends
-      const endTime = new Date(startTime.getTime() + (exam.duration + 5) * 60000);
+    // Enforce scheduled window for submission (5 min grace period after end)
+    const now = new Date();
+    const schedule = getExamScheduleState(exam, now, 5);
 
-      if (now < startTime) {
-        return res.status(403).json({ message: 'Exam has not started yet.' });
-      }
-      if (now > endTime) {
-        return res.status(403).json({ message: 'Exam submission window has expired.' });
-      }
+    if (schedule.status === 'unscheduled') {
+      return res.status(403).json({ message: 'Exam start time has not been scheduled yet.' });
+    }
+    if (schedule.status === 'scheduled') {
+      return res.status(403).json({
+        message: 'Exam has not started yet.',
+        scheduledStart: schedule.startTime.toISOString(),
+        serverTime: now.toISOString()
+      });
+    }
+    if (schedule.status === 'expired') {
+      return res.status(403).json({ message: 'Exam submission window has expired.' });
     }
 
     // Check if already attempted

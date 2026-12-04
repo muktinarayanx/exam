@@ -46,7 +46,7 @@ const examSchema = new mongoose.Schema({
   },
   scheduledStart: {
     type: Date,
-    default: null
+    required: [true, 'Scheduled start time is required']
   },
   questions: [questionSchema],
   createdBy: {

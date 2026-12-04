@@ -43,7 +43,12 @@ async function apiRequest(url, options = {}) {
       throw new Error('Session expired. Please login again.');
     }
     
-    if (!response.ok) throw new Error(data.message || 'Request failed');
+    if (!response.ok) {
+      const error = new Error(data.message || 'Request failed');
+      error.status = response.status;
+      error.data = data;
+      throw error;
+    }
     return data;
   } catch (err) {
     clearTimeout(timeoutId);
@@ -58,8 +63,44 @@ async function apiRequest(url, options = {}) {
 let examData = null;
 let answers = {};
 let timerInterval = null;
+let waitInterval = null;
+let waitRetryTimeout = null;
 let timeRemaining = 0;
 let isSubmitting = false; // Prevent double submissions
+let syncedServerBaseMs = Date.now();
+let syncedPerfBaseMs = performance.now();
+
+function syncServerClock(serverTimeIso) {
+  if (!serverTimeIso) return;
+  const serverMs = new Date(serverTimeIso).getTime();
+  if (!Number.isNaN(serverMs)) {
+    syncedServerBaseMs = serverMs;
+    syncedPerfBaseMs = performance.now();
+  }
+}
+
+function getSyncedNowMs() {
+  return syncedServerBaseMs + (performance.now() - syncedPerfBaseMs);
+}
+
+function clearWaitTimers() {
+  if (waitInterval) {
+    clearInterval(waitInterval);
+    waitInterval = null;
+  }
+  if (waitRetryTimeout) {
+    clearTimeout(waitRetryTimeout);
+    waitRetryTimeout = null;
+  }
+}
+
+function setSubmitButtonsVisibility(visible) {
+  const submitBtn = document.getElementById('submitBtn');
+  if (submitBtn) submitBtn.style.display = visible ? '' : 'none';
+  document.querySelectorAll('[onclick="confirmSubmit()"]').forEach(btn => {
+    btn.style.display = visible ? '' : 'none';
+  });
+}
 
 // ── Get exam ID from URL ──
 const urlParams = new URLSearchParams(window.location.search);
@@ -71,8 +112,10 @@ if (!examId) {
 
 // ── Load Exam ──
 async function loadExam() {
+  clearWaitTimers();
   try {
     examData = await apiRequest(`/api/student/exams/${examId}`);
+    setSubmitButtonsVisibility(true);
     document.getElementById('examTitle').textContent = examData.title;
     document.title = `Exam: ${examData.title}`;
 
@@ -80,10 +123,68 @@ async function loadExam() {
     startTimer(examData.duration * 60);
     updateProgress();
   } catch (err) {
+    if (err.status === 403 && err.data && err.data.scheduledStart) {
+      renderWaitingScreen(err.data);
+      return;
+    }
     showToast(err.message, 'error');
     setTimeout(() => {
       window.location.href = '/student-dashboard.html';
     }, 2000);
+  }
+}
+
+function renderWaitingScreen(data) {
+  syncServerClock(data.serverTime);
+  setSubmitButtonsVisibility(false);
+
+  const startMs = new Date(data.scheduledStart).getTime();
+  const title = data.examTitle || 'Scheduled Exam';
+  document.getElementById('examTitle').textContent = title;
+  document.title = `Waiting: ${title}`;
+  document.getElementById('timerDisplay').textContent = 'Locked';
+
+  const container = document.getElementById('questionsContainer');
+  container.innerHTML = `
+    <div class="card" style="max-width: 560px; margin: 48px auto; text-align: center; padding: 40px 28px;">
+      <div style="font-size: 3rem; margin-bottom: 16px;">⏳</div>
+      <h2 style="margin-bottom: 8px;">Exam Has Not Started Yet</h2>
+      <p style="color: var(--text-secondary); margin-bottom: 16px;">
+        <strong>${escapeHtml(title)}</strong> is scheduled to start at:<br>
+        <span style="color: var(--text-primary); font-weight: 600;">${new Date(startMs).toLocaleString()}</span>
+      </p>
+      <div id="waitCountdown" style="font-family: var(--font-heading); font-size: 1.5rem; font-weight: 700; color: var(--accent-purple); margin: 20px 0;">
+        Checking server time...
+      </div>
+      <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 24px;">
+        This page will unlock automatically when the scheduled start time arrives.
+      </p>
+      <button class="btn btn-ghost" onclick="goToDashboard()">← Back to Dashboard</button>
+    </div>
+  `;
+
+  const update = () => {
+    const countdownEl = document.getElementById('waitCountdown');
+    if (!countdownEl) return;
+
+    const diff = startMs - getSyncedNowMs();
+    if (diff <= 0) {
+      clearWaitTimers();
+      countdownEl.textContent = '🔴 Exam is LIVE! Loading questions...';
+      waitRetryTimeout = setTimeout(() => loadExam(), 500);
+      return;
+    }
+
+    const totalSecs = Math.ceil(diff / 1000);
+    const hours = Math.floor(totalSecs / 3600);
+    const mins = Math.floor((totalSecs % 3600) / 60);
+    const secs = totalSecs % 60;
+    countdownEl.textContent = `Starts in ${hours > 0 ? `${hours}h ` : ''}${mins}m ${secs}s`;
+  };
+
+  update();
+  if (startMs - getSyncedNowMs() > 0) {
+    waitInterval = setInterval(update, 1000);
   }
 }
 
