@@ -71,6 +71,7 @@ function renderResult(result) {
       <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 24px;">
         ${(exam.maxAttempts || 1) > 1 ? `Attempt #${result.attemptNumber || 1} • ` : ''}Submitted on ${new Date(result.createdAt).toLocaleString()}
       </p>
+      ${exam.negativeMarking ? '<p style="color: var(--accent-orange); font-size: 0.85rem; margin: -12px 0 18px;">⚠️ Negative marking applied (-1/3 per wrong answer)</p>' : ''}
       <div class="result-score">${result.percentage}%</div>
       <div class="result-status ${result.passed ? 'passed' : 'failed'}">
         ${result.passed ? 'PASSED ✅' : 'FAILED ❌'}
@@ -94,40 +95,66 @@ function renderResult(result) {
     <h2 class="section-title">📋 Question Review</h2>
     <div>
       ${exam.questions.map((q, i) => {
-        const studentAnswer = result.answers.find(a => a.questionId === q._id);
+        const studentAnswer = result.answers.find(a => String(a.questionId) === String(q._id));
         const studentSelected = studentAnswer ? studentAnswer.selectedAnswer : -1;
         const isCorrect = studentSelected === q.correctAnswer;
+        const isUnanswered = studentSelected === -1;
+        const marks = q.marks || 1;
+        const penalty = Math.round((marks / 3) * 100) / 100;
+        const earnedLabel = isCorrect
+          ? `+${marks}`
+          : (isUnanswered ? '0 (unanswered)' : (exam.negativeMarking ? `-${penalty}` : '0'));
+        const borderColor = isCorrect
+          ? 'rgba(16, 185, 129, 0.3)'
+          : (isUnanswered ? 'var(--border-glass)' : 'rgba(239, 68, 68, 0.3)');
+        const badgeBg = isCorrect
+          ? 'var(--gradient-success)'
+          : (isUnanswered ? 'var(--bg-glass)' : 'var(--gradient-danger)');
+
+        const letters = ['A', 'B', 'C', 'D'];
+        const optionsMarkup = q.options.map((opt, j) => {
+          let classes = 'option-item';
+          let suffix = '';
+          if (j === q.correctAnswer) {
+            classes += ' selected';
+            suffix = ' ✅';
+          }
+          if (j === studentSelected && j !== q.correctAnswer) {
+            suffix = ' ❌ (your answer)';
+          }
+          if (j === studentSelected && j === q.correctAnswer) {
+            suffix = ' ✅ (your answer)';
+          }
+          return `
+            <div class="${classes}" style="cursor: default; ${j === q.correctAnswer ? 'border-color: var(--accent-green); background: rgba(16, 185, 129, 0.08);' : ''} ${j === studentSelected && j !== q.correctAnswer ? 'border-color: var(--accent-red); background: rgba(239, 68, 68, 0.08);' : ''}">
+              <div class="option-letter">${letters[j] || j + 1}</div>
+              <span class="option-text">${escapeHtml(opt)}${suffix}</span>
+              <div class="option-indicator" style="${j === q.correctAnswer ? 'border-color: var(--accent-green); background: var(--accent-green);' : ''}"></div>
+            </div>
+          `;
+        }).join('');
 
         return `
-          <div class="question-card" style="border-color: ${isCorrect ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'};">
-            <div style="margin-bottom: 16px;">
-              <span class="question-marks">${q.marks || 1} mark${(q.marks || 1) > 1 ? 's' : ''}</span>
-              <span class="question-number" style="background: ${isCorrect ? 'var(--gradient-success)' : 'var(--gradient-danger)'}">${i + 1}</span>
-              <span class="question-text">${escapeHtml(q.questionText)}</span>
+          <div class="question-card" style="border-color: ${borderColor};">
+            <div class="question-card-topbar">
+              <div class="question-card-title-group">
+                <span class="question-number" style="background: ${badgeBg}">${i + 1}</span>
+                <span class="question-heading-label">Question ${i + 1}</span>
+              </div>
+              <span class="question-marks">${earnedLabel} / ${marks} mark${marks > 1 ? 's' : ''}</span>
             </div>
-            ${q.questionImage ? `<div style="margin-bottom: 16px;"><img src="${q.questionImage}" style="max-width: 100%; max-height: 300px; border-radius: 8px; border: 1px solid var(--border-glass);"></div>` : ''}
-            <div class="options-list">
-              ${q.options.map((opt, j) => {
-                let classes = 'option-item';
-                let suffix = '';
-                if (j === q.correctAnswer) {
-                  classes += ' selected';
-                  suffix = ' ✅';
-                }
-                if (j === studentSelected && j !== q.correctAnswer) {
-                  suffix = ' ❌ (your answer)';
-                }
-                if (j === studentSelected && j === q.correctAnswer) {
-                  suffix = ' ✅ (your answer)';
-                }
-                return `
-                  <div class="${classes}" style="cursor: default; ${j === q.correctAnswer ? 'border-color: var(--accent-green); background: rgba(16, 185, 129, 0.08);' : ''} ${j === studentSelected && j !== q.correctAnswer ? 'border-color: var(--accent-red); background: rgba(239, 68, 68, 0.08);' : ''}">
-                    <div class="option-indicator" style="${j === q.correctAnswer ? 'border-color: var(--accent-green); background: var(--accent-green);' : ''}"></div>
-                    <span>${escapeHtml(opt)}${suffix}</span>
-                  </div>
-                `;
-              }).join('')}
-            </div>
+            ${q.questionImage
+              ? `<div class="question-split-layout">
+                   <div class="question-prompt-pane">
+                     <div class="question-text-block">${escapeHtml(q.questionText)}</div>
+                     <div class="question-image-frame"><img src="${q.questionImage}" alt="Question ${i + 1}"></div>
+                   </div>
+                   <div class="question-options-pane">
+                     <div class="options-list">${optionsMarkup}</div>
+                   </div>
+                 </div>`
+              : `<div class="question-text-block" style="margin-bottom: 18px;">${escapeHtml(q.questionText)}</div>
+                 <div class="options-list options-grid-2col">${optionsMarkup}</div>`}
           </div>
         `;
       }).join('')}

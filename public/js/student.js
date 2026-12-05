@@ -208,6 +208,7 @@ async function loadExams() {
             <span class="exam-meta-item">❓ ${exam.questionCount} questions</span>
             <span class="exam-meta-item">📝 ${exam.totalMarks} marks</span>
             <span class="exam-meta-item">🔄 ${attemptsUsed}/${maxAttempts} ${maxAttempts === 1 ? 'attempt' : 'attempts'}</span>
+            ${exam.negativeMarking ? '<span class="exam-meta-item" style="color: var(--accent-orange);">⚠️ -1/3 Negative Marking</span>' : ''}
             ${scheduleInfo}
           </div>
           <div class="card-footer">
@@ -315,7 +316,11 @@ function startExam(examId) {
     return;
   }
 
-  if (confirm('Are you ready to start this exam? The timer will begin immediately.')) {
+  const confirmMsg = exam && exam.negativeMarking
+    ? 'Are you ready to start this exam? The timer will begin immediately.\n\n⚠️ Note: Negative marking is enabled (-1/3 of question marks per wrong answer).'
+    : 'Are you ready to start this exam? The timer will begin immediately.';
+
+  if (confirm(confirmMsg)) {
     window.location.href = `/take-exam.html?id=${examId}`;
   }
 }

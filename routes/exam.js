@@ -11,7 +11,7 @@ const router = express.Router();
 router.use(authenticate, authorize('examiner'));
 
 // Validate exam payload and parse scheduledStart
-function validateExamPayload({ title, description, duration, questions, scheduledStart, maxAttempts }) {
+function validateExamPayload({ title, description, duration, questions, scheduledStart, maxAttempts, negativeMarking }) {
   if (!title || !duration || !scheduledStart || !questions || questions.length === 0) {
     return { error: 'Title, duration, scheduled start time, and at least one question are required.' };
   }
@@ -42,6 +42,7 @@ function validateExamPayload({ title, description, duration, questions, schedule
       duration,
       scheduledStart: parsedStart,
       maxAttempts: parsedMaxAttempts,
+      negativeMarking: Boolean(negativeMarking),
       questions
     }
   };
@@ -106,7 +107,15 @@ router.get('/:id/results', async (req, res) => {
       .populate('student', 'name email')
       .sort({ percentage: -1, createdAt: -1 });
 
-    res.json({ exam: { title: exam.title, id: exam._id, maxAttempts: exam.maxAttempts || 1 }, results });
+    res.json({
+      exam: {
+        title: exam.title,
+        id: exam._id,
+        maxAttempts: exam.maxAttempts || 1,
+        negativeMarking: !!exam.negativeMarking
+      },
+      results
+    });
   } catch (err) {
     res.status(500).json({ message: 'Server error.', error: err.message });
   }

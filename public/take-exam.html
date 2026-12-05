@@ -13,48 +13,106 @@
   <!-- Exam Header -->
   <div class="exam-header-bar">
     <div class="container">
-      <div>
-        <h3 id="examTitle" style="font-size: 1rem;">Loading...</h3>
-        <div class="progress-bar-container" style="width: 300px;">
-          <div class="progress-bar" id="progressBar" style="width: 0%"></div>
+      <div class="exam-header-left">
+        <div class="exam-brand-pill">📝</div>
+        <div class="exam-header-meta">
+          <h3 id="examTitle" class="exam-header-title">Loading...</h3>
+          <div class="exam-header-progress-row">
+            <div class="progress-bar-container">
+              <div class="progress-bar" id="progressBar" style="width: 0%"></div>
+            </div>
+            <div id="answeredCount" class="exam-answered-pill">0/0 answered</div>
+          </div>
         </div>
       </div>
-      <div style="display: flex; align-items: center; gap: 20px;">
-        <div id="answeredCount" style="font-size: 0.85rem; color: var(--text-muted);">0/0 answered</div>
+      <div class="exam-header-right">
         <div class="timer" id="timer">
-          ⏱ <span id="timerDisplay">00:00</span>
+          <span class="timer-label">Time Left</span>
+          <span class="timer-value">⏱ <span id="timerDisplay">00:00</span></span>
         </div>
-        <button class="btn btn-primary btn-sm" onclick="confirmSubmit()">Submit Exam</button>
+        <button class="btn btn-primary" onclick="confirmSubmit()">Submit Exam</button>
       </div>
     </div>
   </div>
 
-  <!-- Questions -->
-  <div class="container" style="padding-top: 24px; padding-bottom: 48px;">
-    <div id="questionsContainer">
-      <div class="spinner"></div>
-    </div>
+  <!-- Full-Window CBT Workspace -->
+  <div class="container exam-workspace-container">
+    <div class="exam-workspace" id="examWorkspace">
+      <div class="exam-main-stage">
+        <div id="questionsContainer">
+          <div class="spinner"></div>
+        </div>
+      </div>
 
-    <div style="text-align: center; margin-top: 32px;">
-      <button class="btn btn-primary btn-lg" onclick="confirmSubmit()" id="submitBtn">
-        Submit Exam
-      </button>
+      <aside class="exam-sidebar" id="examSidebar" style="display: none;">
+        <div class="palette-card">
+          <div class="palette-header">
+            <div>
+              <h3>Question Palette</h3>
+              <p class="palette-subtitle">Click a number to jump</p>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="viewModeToggle" onclick="toggleViewMode()">All View</button>
+          </div>
+
+          <div class="palette-stats">
+            <div class="palette-stat answered">
+              <span class="palette-stat-num" id="paletteAnsweredCount">0</span>
+              <span class="palette-stat-label">Answered</span>
+            </div>
+            <div class="palette-stat unanswered">
+              <span class="palette-stat-num" id="paletteUnansweredCount">0</span>
+              <span class="palette-stat-label">Left</span>
+            </div>
+            <div class="palette-stat marked">
+              <span class="palette-stat-num" id="paletteMarkedCount">0</span>
+              <span class="palette-stat-label">Review</span>
+            </div>
+          </div>
+
+          <div class="palette-grid" id="paletteGrid"></div>
+
+          <div class="palette-legend">
+            <span><i class="legend-dot answered"></i> Answered</span>
+            <span><i class="legend-dot current"></i> Current</span>
+            <span><i class="legend-dot marked"></i> Review</span>
+            <span><i class="legend-dot"></i> Unvisited</span>
+          </div>
+
+          <div id="sidebarNegativeNotice" class="sidebar-negative-note" style="display: none;">
+            ⚠️ Negative marking: <strong>-1/3</strong> marks per wrong answer
+          </div>
+
+          <button class="btn btn-primary btn-block btn-lg" onclick="confirmSubmit()" id="submitBtn">
+            Submit Exam
+          </button>
+        </div>
+      </aside>
     </div>
   </div>
 
   <!-- Confirm Submit Modal -->
   <div class="modal-overlay" id="confirmModal">
-    <div class="modal" style="max-width: 420px;">
+    <div class="modal" style="max-width: 460px;">
       <div class="modal-header">
         <h2>⚠️ Submit Exam?</h2>
         <button class="modal-close" onclick="closeConfirmModal()">✕</button>
       </div>
       <div class="modal-body" style="text-align: center;">
-        <p style="color: var(--text-secondary); margin-bottom: 12px;">
+        <p style="color: var(--text-secondary); margin-bottom: 16px;">
           You have answered <strong id="confirmAnswered">0</strong> out of <strong id="confirmTotal">0</strong> questions.
         </p>
-        <p style="color: var(--text-muted); font-size: 0.85rem;">
-          Once submitted, you cannot retake this exam.
+        <div class="confirm-summary-grid">
+          <div class="confirm-summary-item">
+            <span class="confirm-summary-val" id="confirmUnanswered" style="color: var(--text-secondary);">0</span>
+            <span class="confirm-summary-lbl">Unanswered</span>
+          </div>
+          <div class="confirm-summary-item">
+            <span class="confirm-summary-val" id="confirmMarked" style="color: #c4b5fd;">0</span>
+            <span class="confirm-summary-lbl">Marked Review</span>
+          </div>
+        </div>
+        <p style="color: var(--text-muted); font-size: 0.85rem; margin-top: 16px;">
+          Once submitted, you cannot modify this attempt.
         </p>
       </div>
       <div class="modal-footer" style="justify-content: center;">

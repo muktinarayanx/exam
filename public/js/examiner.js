@@ -101,6 +101,7 @@ function renderExams() {
         <span class="exam-meta-item">⏱ ${exam.duration} min</span>
         <span class="exam-meta-item">❓ ${exam.questions ? exam.questions.length : 0} questions</span>
         <span class="exam-meta-item">🔄 ${exam.maxAttempts || 1} ${(exam.maxAttempts || 1) === 1 ? 'chance' : 'chances'}</span>
+        ${exam.negativeMarking ? '<span class="exam-meta-item" style="color: var(--accent-orange);">⚠️ -1/3 Negative Marking</span>' : ''}
         <span class="exam-meta-item">📅 ${new Date(exam.createdAt).toLocaleDateString()}</span>
         ${exam.scheduledStart
           ? `<span class="exam-meta-item">🕐 Starts: ${new Date(exam.scheduledStart).toLocaleString()}</span>`
@@ -126,6 +127,7 @@ function openCreateExamModal() {
   document.getElementById('questionsContainer').innerHTML = '';
   document.getElementById('createExamForm').reset();
   document.getElementById('examMaxAttempts').value = 1;
+  document.getElementById('examNegativeMarking').checked = false;
   document.getElementById('examModalTitle').textContent = '📝 Create New Exam';
   document.getElementById('examSubmitBtn').textContent = 'Create Exam';
   addQuestion(); // Start with 1 question
@@ -157,6 +159,7 @@ async function openEditExamModal(examId) {
     document.getElementById('examDuration').value = exam.duration || '';
     document.getElementById('examDescription').value = exam.description || '';
     document.getElementById('examMaxAttempts').value = exam.maxAttempts || 1;
+    document.getElementById('examNegativeMarking').checked = !!exam.negativeMarking;
 
     if (exam.scheduledStart) {
       // Format for datetime-local input (YYYY-MM-DDTHH:MM)
@@ -312,6 +315,7 @@ async function submitExam() {
   const description = document.getElementById('examDescription').value.trim();
   const scheduledStartVal = document.getElementById('examScheduledStart').value;
   const maxAttempts = parseInt(document.getElementById('examMaxAttempts').value, 10);
+  const negativeMarking = document.getElementById('examNegativeMarking').checked;
 
   if (!title || !duration) {
     showToast('Please fill in the exam title and duration.', 'error');
@@ -377,14 +381,14 @@ async function submitExam() {
       // Update existing exam
       await apiRequest(`/api/exams/${editingExamId}`, {
         method: 'PUT',
-        body: JSON.stringify({ title, description, duration, scheduledStart, maxAttempts, questions })
+        body: JSON.stringify({ title, description, duration, scheduledStart, maxAttempts, negativeMarking, questions })
       });
       showToast('Exam updated successfully!', 'success');
     } else {
       // Create new exam
       await apiRequest('/api/exams', {
         method: 'POST',
-        body: JSON.stringify({ title, description, duration, scheduledStart, maxAttempts, questions })
+        body: JSON.stringify({ title, description, duration, scheduledStart, maxAttempts, negativeMarking, questions })
       });
       showToast('Exam created successfully!', 'success');
     }

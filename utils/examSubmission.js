@@ -59,18 +59,26 @@ function gradeExam(exam, studentAnswers) {
   const normalized = sanitizeAnswers(studentAnswers);
   const answerMap = new Map(normalized.map(a => [a.questionId, a.selectedAnswer]));
 
-  let score = 0;
+  let correctMarks = 0;
+  let wrongMarks = 0;
   let totalMarks = 0;
 
   for (const question of exam.questions) {
     const marks = question.marks || 1;
     totalMarks += marks;
     const selected = answerMap.get(question._id.toString());
-    if (selected !== undefined && selected === question.correctAnswer) {
-      score += marks;
+    if (selected !== undefined) {
+      if (selected === question.correctAnswer) {
+        correctMarks += marks;
+      } else if (exam.negativeMarking) {
+        wrongMarks += marks;
+      }
     }
   }
 
+  // Deduct 1/3 of question marks for wrong answers when negative marking is enabled
+  const rawScore = correctMarks - (wrongMarks / 3);
+  const score = Math.round(rawScore * 100) / 100;
   const percentage = totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0;
   const passed = percentage >= 40;
 

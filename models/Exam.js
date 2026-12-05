@@ -53,6 +53,10 @@ const examSchema = new mongoose.Schema({
     default: 1,
     min: [1, 'Allowed attempts must be at least 1']
   },
+  negativeMarking: {
+    type: Boolean,
+    default: false
+  },
   questions: [questionSchema],
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,

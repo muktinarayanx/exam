@@ -50,7 +50,7 @@ router.get('/exams', async (req, res) => {
         { _id: { $in: attemptedExamIds } }
       ]
     })
-      .select('title description duration questions createdAt scheduledStart isActive maxAttempts')
+      .select('title description duration questions createdAt scheduledStart isActive maxAttempts negativeMarking')
       .sort({ createdAt: -1 });
 
     const now = new Date();
@@ -91,6 +91,7 @@ router.get('/exams', async (req, res) => {
         attempted: attemptsUsed > 0,
         attemptsUsed,
         maxAttempts,
+        negativeMarking: !!exam.negativeMarking,
         remainingAttempts,
         inProgress: !!activeAttempt && remainingAttempts > 0 && schedule.status === 'live' && exam.isActive,
         attemptExpiresAt: activeAttempt ? activeAttempt.expiresAt : null,
@@ -220,6 +221,7 @@ router.get('/exams/:id', async (req, res) => {
       attemptExpiresAt: attempt.expiresAt,
       attemptNumber: attempt.attemptNumber || (completedCount + 1),
       maxAttempts,
+      negativeMarking: !!exam.negativeMarking,
       serverTime: now.toISOString(),
       savedAnswers: (attempt.answers || []).map(a => ({
         questionId: String(a.questionId),

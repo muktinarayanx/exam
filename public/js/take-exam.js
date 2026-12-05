@@ -62,6 +62,9 @@ async function apiRequest(url, options = {}) {
 // ── State ──
 let examData = null;
 let answers = {};
+let markedForReview = new Set();
+let currentQuestionIndex = 0;
+let viewMode = 'single'; // 'single' | 'all'
 let timerInterval = null;
 let waitInterval = null;
 let waitRetryTimeout = null;
@@ -99,6 +102,10 @@ function clearWaitTimers() {
 function setSubmitButtonsVisibility(visible) {
   const submitBtn = document.getElementById('submitBtn');
   if (submitBtn) submitBtn.style.display = visible ? '' : 'none';
+  const sidebar = document.getElementById('examSidebar');
+  if (sidebar) sidebar.style.display = visible ? '' : 'none';
+  const workspace = document.getElementById('examWorkspace');
+  if (workspace) workspace.classList.toggle('waiting-mode', !visible);
   document.querySelectorAll('[onclick="confirmSubmit()"]').forEach(btn => {
     btn.style.display = visible ? '' : 'none';
   });
@@ -127,12 +134,19 @@ async function loadExam() {
 
     // Restore any previously saved answers when resuming an attempt
     answers = {};
+    markedForReview = new Set();
+    currentQuestionIndex = 0;
     if (Array.isArray(examData.savedAnswers)) {
       examData.savedAnswers.forEach(a => {
         if (a && a.questionId !== undefined && a.selectedAnswer !== undefined) {
           answers[a.questionId] = a.selectedAnswer;
         }
       });
+    }
+
+    const negNotice = document.getElementById('sidebarNegativeNotice');
+    if (negNotice) {
+      negNotice.style.display = examData.negativeMarking ? 'block' : 'none';
     }
 
     renderQuestions();
@@ -216,26 +230,188 @@ function renderWaitingScreen(data) {
   }
 }
 
+function buildQuestionCardHtml(q, i) {
+  const marks = q.marks || 1;
+  const penalty = Math.round((marks / 3) * 100) / 100;
+  const isAnswered = answers[q._id] !== undefined;
+  const isMarked = markedForReview.has(q._id);
+  const letters = ['A', 'B', 'C', 'D'];
+
+  let statusClass = 'unanswered';
+  let statusText = 'Not Answered';
+  if (isAnswered && isMarked) {
+    statusClass = 'marked';
+    statusText = 'Answered & Review';
+  } else if (isAnswered) {
+    statusClass = 'answered';
+    statusText = 'Answered';
+  } else if (isMarked) {
+    statusClass = 'marked';
+    statusText = 'Marked for Review';
+  }
+
+  const optionsHtml = q.options.map((opt, j) => {
+    const selected = answers[q._id] === j ? ' selected' : '';
+    return `
+      <div class="option-item${selected}" onclick="selectOption('${q._id}', ${j}, this)" id="opt-${q._id}-${j}">
+        <div class="option-letter">${letters[j] || j + 1}</div>
+        <span class="option-text">${escapeHtml(opt)}</span>
+        <div class="option-indicator"></div>
+      </div>
+    `;
+  }).join('');
+
+  const hasImage = Boolean(q.questionImage);
+  const bodyHtml = hasImage
+    ? `
+      <div class="question-split-layout">
+        <div class="question-prompt-pane">
+          <div class="question-text-block">${escapeHtml(q.questionText)}</div>
+          <div class="question-image-frame">
+            <img src="${q.questionImage}" alt="Question ${i + 1}">
+          </div>
+        </div>
+        <div class="question-options-pane">
+          <div class="options-pane-label">Select an option (click again to clear)</div>
+          <div class="options-list">
+            ${optionsHtml}
+          </div>
+        </div>
+      </div>
+    `
+    : `
+      <div class="question-text-block" style="margin-bottom: 20px;">${escapeHtml(q.questionText)}</div>
+      <div class="options-list options-grid-2col">
+        ${optionsHtml}
+      </div>
+    `;
+
+  return `
+    <div class="question-card ${isAnswered ? 'answered' : ''}" id="qcard-${q._id}">
+      <div class="question-card-topbar">
+        <div class="question-card-title-group">
+          <span class="question-number">${i + 1}</span>
+          <span class="question-heading-label">Question ${i + 1} of ${examData.questions.length}</span>
+          <span class="q-status-pill ${statusClass}" id="qstatus-${q._id}">${statusText}</span>
+        </div>
+        <div class="question-marks-group">
+          <span class="question-marks">+${marks} mark${marks > 1 ? 's' : ''}</span>
+          ${examData.negativeMarking ? `<span class="question-penalty">-${penalty} wrong</span>` : ''}
+        </div>
+      </div>
+      ${bodyHtml}
+    </div>
+  `;
+}
+
 function renderQuestions() {
   const container = document.getElementById('questionsContainer');
-  container.innerHTML = examData.questions.map((q, i) => `
-    <div class="question-card" id="qcard-${q._id}">
-      <div style="margin-bottom: 16px;">
-        <span class="question-marks">${q.marks || 1} mark${(q.marks || 1) > 1 ? 's' : ''}</span>
-        <span class="question-number">${i + 1}</span>
-        <span class="question-text">${escapeHtml(q.questionText)}</span>
+  if (!examData || !examData.questions || examData.questions.length === 0) return;
+
+  const negativeBanner = examData.negativeMarking
+    ? `<div class="cbt-negative-banner">
+         <span>⚠️ <strong>Negative Marking Active:</strong> 1/3 of question marks deducted per wrong answer. Click a selected option again to clear it.</span>
+       </div>`
+    : '';
+
+  if (viewMode === 'all') {
+    container.innerHTML = negativeBanner + examData.questions.map((q, i) => buildQuestionCardHtml(q, i)).join('');
+  } else {
+    const q = examData.questions[currentQuestionIndex];
+    const total = examData.questions.length;
+    const isFirst = currentQuestionIndex === 0;
+    const isLast = currentQuestionIndex === total - 1;
+    const isMarked = markedForReview.has(q._id);
+    const hasSelected = answers[q._id] !== undefined;
+
+    container.innerHTML = `
+      ${negativeBanner}
+      ${buildQuestionCardHtml(q, currentQuestionIndex)}
+      <div class="cbt-nav-bar">
+        <div class="cbt-nav-left">
+          <button type="button" class="btn btn-ghost" onclick="goToQuestion(${currentQuestionIndex - 1})" ${isFirst ? 'disabled' : ''}>
+            ← Previous
+          </button>
+          <button type="button" class="btn btn-ghost" id="clearChoiceBtn" onclick="clearQuestionSelection('${q._id}')" ${hasSelected ? '' : 'disabled'}>
+            ✕ Clear Choice
+          </button>
+          <button type="button" class="btn ${isMarked ? 'btn-review-active' : 'btn-ghost'}" onclick="toggleMarkReview('${q._id}')">
+            ${isMarked ? '🔖 Marked for Review' : '🔖 Mark for Review'}
+          </button>
+        </div>
+        <div class="cbt-nav-right">
+          ${isLast
+            ? `<button type="button" class="btn btn-primary" onclick="confirmSubmit()">Review & Submit →</button>`
+            : `<button type="button" class="btn btn-primary" onclick="goToQuestion(${currentQuestionIndex + 1})">Save & Next →</button>`
+          }
+        </div>
       </div>
-      ${q.questionImage ? `<div style="margin-bottom: 16px;"><img src="${q.questionImage}" style="max-width: 100%; max-height: 300px; border-radius: 8px; border: 1px solid var(--border-glass);"></div>` : ''}
-      <div class="options-list">
-        ${q.options.map((opt, j) => `
-          <div class="option-item" onclick="selectOption('${q._id}', ${j}, this)" id="opt-${q._id}-${j}">
-            <div class="option-indicator"></div>
-            <span>${escapeHtml(opt)}</span>
-          </div>
-        `).join('')}
-      </div>
-    </div>
-  `).join('');
+    `;
+  }
+
+  renderPalette();
+}
+
+function renderPalette() {
+  const grid = document.getElementById('paletteGrid');
+  if (!grid || !examData) return;
+
+  grid.innerHTML = examData.questions.map((q, i) => {
+    const isAnswered = answers[q._id] !== undefined;
+    const isMarked = markedForReview.has(q._id);
+    const isCurrent = viewMode === 'single' && i === currentQuestionIndex;
+
+    const classes = ['palette-btn'];
+    if (isAnswered) classes.push('answered');
+    if (isMarked) classes.push('marked');
+    if (isCurrent) classes.push('current');
+
+    return `<button type="button" class="${classes.join(' ')}" onclick="goToQuestion(${i})">${i + 1}</button>`;
+  }).join('');
+
+  const toggleBtn = document.getElementById('viewModeToggle');
+  if (toggleBtn) {
+    toggleBtn.textContent = viewMode === 'single' ? 'All View' : 'Single View';
+  }
+}
+
+function goToQuestion(index) {
+  if (!examData || index < 0 || index >= examData.questions.length) return;
+  currentQuestionIndex = index;
+  if (viewMode === 'all') {
+    const card = document.getElementById(`qcard-${examData.questions[index]._id}`);
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    renderPalette();
+  } else {
+    renderQuestions();
+    applySavedSelections();
+  }
+}
+
+function toggleViewMode() {
+  viewMode = viewMode === 'single' ? 'all' : 'single';
+  renderQuestions();
+  applySavedSelections();
+}
+
+function toggleMarkReview(questionId) {
+  if (markedForReview.has(questionId)) {
+    markedForReview.delete(questionId);
+  } else {
+    markedForReview.add(questionId);
+  }
+  renderQuestions();
+  applySavedSelections();
+  updateProgress();
+}
+
+function clearQuestionSelection(questionId) {
+  if (answers[questionId] === undefined) return;
+  delete answers[questionId];
+  scheduleAnswerSave();
+  renderQuestions();
+  applySavedSelections();
+  updateProgress();
 }
 
 function applySavedSelections() {
@@ -282,14 +458,36 @@ function scheduleAnswerSave() {
 }
 
 function selectOption(questionId, optionIndex, element) {
-  answers[questionId] = optionIndex;
-
-  // Update UI
   const card = document.getElementById(`qcard-${questionId}`);
-  card.classList.add('answered');
-  card.querySelectorAll('.option-item').forEach(opt => opt.classList.remove('selected'));
-  element.classList.add('selected');
 
+  // Clicking an already-selected option clears the choice (useful with negative marking)
+  if (answers[questionId] === optionIndex) {
+    delete answers[questionId];
+    if (card) card.classList.remove('answered');
+    if (element) element.classList.remove('selected');
+  } else {
+    answers[questionId] = optionIndex;
+    if (card) {
+      card.classList.add('answered');
+      card.querySelectorAll('.option-item').forEach(opt => opt.classList.remove('selected'));
+    }
+    if (element) element.classList.add('selected');
+  }
+
+  const clearBtn = document.getElementById('clearChoiceBtn');
+  if (clearBtn) clearBtn.disabled = answers[questionId] === undefined;
+
+  const statusPill = document.getElementById(`qstatus-${questionId}`);
+  if (statusPill) {
+    const isAns = answers[questionId] !== undefined;
+    const isMarked = markedForReview.has(questionId);
+    statusPill.className = `q-status-pill ${isMarked ? 'marked' : (isAns ? 'answered' : 'unanswered')}`;
+    statusPill.textContent = isAns && isMarked
+      ? 'Answered & Review'
+      : (isAns ? 'Answered' : (isMarked ? 'Marked for Review' : 'Not Answered'));
+  }
+
+  renderPalette();
   updateProgress();
   scheduleAnswerSave();
 }
@@ -297,10 +495,19 @@ function selectOption(questionId, optionIndex, element) {
 function updateProgress() {
   const total = examData.questions.length;
   const answered = Object.keys(answers).length;
-  const pct = Math.round((answered / total) * 100);
+  const unanswered = Math.max(0, total - answered);
+  const marked = markedForReview.size;
+  const pct = total > 0 ? Math.round((answered / total) * 100) : 0;
 
   document.getElementById('progressBar').style.width = `${pct}%`;
   document.getElementById('answeredCount').textContent = `${answered}/${total} answered`;
+
+  const ansEl = document.getElementById('paletteAnsweredCount');
+  const unansEl = document.getElementById('paletteUnansweredCount');
+  const markedEl = document.getElementById('paletteMarkedCount');
+  if (ansEl) ansEl.textContent = answered;
+  if (unansEl) unansEl.textContent = unanswered;
+  if (markedEl) markedEl.textContent = marked;
 }
 
 // ── Timer (wall-clock synced so background tabs still auto-submit on time) ──
@@ -366,6 +573,10 @@ function confirmSubmit() {
 
   document.getElementById('confirmAnswered').textContent = answered;
   document.getElementById('confirmTotal').textContent = total;
+  const unansEl = document.getElementById('confirmUnanswered');
+  const markedEl = document.getElementById('confirmMarked');
+  if (unansEl) unansEl.textContent = Math.max(0, total - answered);
+  if (markedEl) markedEl.textContent = markedForReview.size;
   document.getElementById('confirmModal').classList.add('active');
 }
 
@@ -475,6 +686,19 @@ window.addEventListener('beforeunload', (e) => {
   if (examData && !isSubmitting && !document.getElementById('resultModal').classList.contains('active')) {
     e.preventDefault();
     e.returnValue = '';
+  }
+});
+
+// Keyboard navigation in single-question CBT view
+document.addEventListener('keydown', (e) => {
+  if (!examData || isSubmitting || viewMode !== 'single') return;
+  if (document.getElementById('confirmModal')?.classList.contains('active')) return;
+  if (document.getElementById('resultModal')?.classList.contains('active')) return;
+
+  if (e.key === 'ArrowRight') {
+    goToQuestion(currentQuestionIndex + 1);
+  } else if (e.key === 'ArrowLeft') {
+    goToQuestion(currentQuestionIndex - 1);
   }
 });
 
