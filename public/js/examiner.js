@@ -89,12 +89,19 @@ function renderExams() {
   const EXAM_WINDOW_MS = 4 * 60 * 60 * 1000;
 
   grid.innerHTML = exams.map(exam => {
+    const nowMs = Date.now();
     const startMs = exam.scheduledStart ? new Date(exam.scheduledStart).getTime() : null;
     const windowStartMs = exam.windowStart ? new Date(exam.windowStart).getTime() : startMs;
-    const windowEndMs = windowStartMs && !Number.isNaN(windowStartMs) ? windowStartMs + EXAM_WINDOW_MS : null;
-    const isWindowExpired = windowEndMs ? Date.now() > windowEndMs : false;
-    const badgeClass = !exam.isActive || isWindowExpired ? 'badge-inactive' : 'badge-active';
-    const badgeLabel = !exam.isActive ? 'Inactive' : (isWindowExpired ? 'Window Expired' : 'Active');
+    const effectiveWindowStartMs = startMs && windowStartMs ? Math.max(startMs, windowStartMs) : windowStartMs;
+    const windowEndMs = effectiveWindowStartMs && !Number.isNaN(effectiveWindowStartMs) ? effectiveWindowStartMs + EXAM_WINDOW_MS : null;
+    const isScheduledFuture = startMs ? nowMs < startMs : false;
+    const isWindowExpired = windowEndMs ? nowMs > windowEndMs : false;
+    const badgeClass = !exam.isActive || isWindowExpired
+      ? 'badge-inactive'
+      : (isScheduledFuture ? 'badge-purple' : 'badge-active');
+    const badgeLabel = !exam.isActive
+      ? 'Inactive'
+      : (isWindowExpired ? 'Window Expired' : (isScheduledFuture ? '🕐 Scheduled' : 'Active'));
 
     return `
     <div class="card">
@@ -391,11 +398,11 @@ async function submitExam() {
   try {
     if (editingExamId) {
       // Update existing exam
-      await apiRequest(`/api/exams/${editingExamId}`, {
+      const resData = await apiRequest(`/api/exams/${editingExamId}`, {
         method: 'PUT',
         body: JSON.stringify({ title, description, duration, scheduledStart, maxAttempts, negativeMarking, questions })
       });
-      showToast('Exam updated and 4-hour window renewed!', 'success');
+      showToast(resData.message || 'Exam updated successfully!', 'success');
     } else {
       // Create new exam
       await apiRequest('/api/exams', {

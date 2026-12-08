@@ -139,14 +139,26 @@ router.put('/:id', async (req, res) => {
 
     const now = new Date();
     const startMs = validation.data.scheduledStart.getTime();
+    const isFutureStart = startMs > now.getTime();
+
+    if (isFutureStart) {
+      // Clear any stale in-progress attempts from an earlier run so they cannot auto-submit before the new start time
+      await Attempt.deleteMany({ exam: exam._id });
+    }
+
     // Renew the 4-hour exam window from now when editing an already-started/expired exam,
     // or from the scheduled start time if edited to a future start time.
-    const renewedWindowStart = startMs > now.getTime() ? validation.data.scheduledStart : now;
+    const renewedWindowStart = isFutureStart ? validation.data.scheduledStart : now;
 
     Object.assign(exam, validation.data, { windowStart: renewedWindowStart });
     await exam.save();
 
-    res.json({ message: 'Exam updated and 4-hour window renewed!', exam });
+    res.json({
+      message: isFutureStart
+        ? 'Exam updated! It will start at the scheduled time and remain open for 4 hours.'
+        : 'Exam updated and 4-hour window renewed!',
+      exam
+    });
   } catch (err) {
     res.status(500).json({ message: 'Server error.', error: err.message });
   }

@@ -22,7 +22,8 @@ function getExamScheduleState(exam, now = new Date(), graceMs = 0) {
   }
 
   const parsedWindowStart = exam.windowStart ? new Date(exam.windowStart) : startTime;
-  const effectiveWindowStart = Number.isNaN(parsedWindowStart.getTime()) ? startTime : parsedWindowStart;
+  const rawWindowStart = Number.isNaN(parsedWindowStart.getTime()) ? startTime : parsedWindowStart;
+  const effectiveWindowStart = new Date(Math.max(startTime.getTime(), rawWindowStart.getTime()));
   const windowEndTime = new Date(effectiveWindowStart.getTime() + EXAM_WINDOW_MS);
   const cutoffMs = windowEndTime.getTime() + graceMs;
   const nowMs = now.getTime();
