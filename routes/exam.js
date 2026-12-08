@@ -58,6 +58,7 @@ router.post('/', async (req, res) => {
 
     const exam = await Exam.create({
       ...validation.data,
+      windowStart: validation.data.scheduledStart,
       createdBy: req.user._id
     });
 
@@ -134,10 +135,18 @@ router.put('/:id', async (req, res) => {
       return res.status(400).json({ message: validation.error });
     }
 
-    Object.assign(exam, validation.data);
+    await finalizeExpiredAttempts({ exam: exam._id });
+
+    const now = new Date();
+    const startMs = validation.data.scheduledStart.getTime();
+    // Renew the 4-hour exam window from now when editing an already-started/expired exam,
+    // or from the scheduled start time if edited to a future start time.
+    const renewedWindowStart = startMs > now.getTime() ? validation.data.scheduledStart : now;
+
+    Object.assign(exam, validation.data, { windowStart: renewedWindowStart });
     await exam.save();
 
-    res.json({ message: 'Exam updated successfully!', exam });
+    res.json({ message: 'Exam updated and 4-hour window renewed!', exam });
   } catch (err) {
     res.status(500).json({ message: 'Server error.', error: err.message });
   }

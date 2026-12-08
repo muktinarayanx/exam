@@ -50,7 +50,7 @@ router.get('/exams', async (req, res) => {
         { _id: { $in: attemptedExamIds } }
       ]
     })
-      .select('title description duration questions createdAt scheduledStart isActive maxAttempts negativeMarking')
+      .select('title description duration questions createdAt scheduledStart windowStart isActive maxAttempts negativeMarking')
       .sort({ createdAt: -1 });
 
     const now = new Date();

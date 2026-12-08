@@ -48,6 +48,10 @@ const examSchema = new mongoose.Schema({
     type: Date,
     required: [true, 'Scheduled start time is required']
   },
+  windowStart: {
+    type: Date,
+    default: null
+  },
   maxAttempts: {
     type: Number,
     default: 1,

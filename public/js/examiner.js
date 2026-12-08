@@ -90,7 +90,8 @@ function renderExams() {
 
   grid.innerHTML = exams.map(exam => {
     const startMs = exam.scheduledStart ? new Date(exam.scheduledStart).getTime() : null;
-    const windowEndMs = startMs && !Number.isNaN(startMs) ? startMs + EXAM_WINDOW_MS : null;
+    const windowStartMs = exam.windowStart ? new Date(exam.windowStart).getTime() : startMs;
+    const windowEndMs = windowStartMs && !Number.isNaN(windowStartMs) ? windowStartMs + EXAM_WINDOW_MS : null;
     const isWindowExpired = windowEndMs ? Date.now() > windowEndMs : false;
     const badgeClass = !exam.isActive || isWindowExpired ? 'badge-inactive' : 'badge-active';
     const badgeLabel = !exam.isActive ? 'Inactive' : (isWindowExpired ? 'Window Expired' : 'Active');
@@ -394,7 +395,7 @@ async function submitExam() {
         method: 'PUT',
         body: JSON.stringify({ title, description, duration, scheduledStart, maxAttempts, negativeMarking, questions })
       });
-      showToast('Exam updated successfully!', 'success');
+      showToast('Exam updated and 4-hour window renewed!', 'success');
     } else {
       // Create new exam
       await apiRequest('/api/exams', {
