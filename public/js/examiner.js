@@ -38,13 +38,13 @@ async function apiRequest(url, options = {}) {
   };
   const response = await fetch(url, { ...options, headers });
   const data = await response.json();
-  
+
   if (response.status === 401) {
     localStorage.clear();
     window.location.href = '/index.html';
     throw new Error('Session expired. Please login again.');
   }
-  
+
   if (!response.ok) throw new Error(data.message || 'Request failed');
   return data;
 }
@@ -86,15 +86,24 @@ function renderExams() {
     return;
   }
 
-  grid.innerHTML = exams.map(exam => `
+  const EXAM_WINDOW_MS = 4 * 60 * 60 * 1000;
+
+  grid.innerHTML = exams.map(exam => {
+    const startMs = exam.scheduledStart ? new Date(exam.scheduledStart).getTime() : null;
+    const windowEndMs = startMs && !Number.isNaN(startMs) ? startMs + EXAM_WINDOW_MS : null;
+    const isWindowExpired = windowEndMs ? Date.now() > windowEndMs : false;
+    const badgeClass = !exam.isActive || isWindowExpired ? 'badge-inactive' : 'badge-active';
+    const badgeLabel = !exam.isActive ? 'Inactive' : (isWindowExpired ? 'Window Expired' : 'Active');
+
+    return `
     <div class="card">
       <div class="card-header">
         <div>
           <div class="card-title">${escapeHtml(exam.title)}</div>
           <div class="card-subtitle">${exam.description ? escapeHtml(exam.description) : 'No description'}</div>
         </div>
-        <span class="badge ${exam.isActive ? 'badge-active' : 'badge-inactive'}">
-          ${exam.isActive ? 'Active' : 'Inactive'}
+        <span class="badge ${badgeClass}">
+          ${badgeLabel}
         </span>
       </div>
       <div class="exam-meta">
@@ -104,8 +113,9 @@ function renderExams() {
         ${exam.negativeMarking ? '<span class="exam-meta-item" style="color: var(--accent-orange);">⚠️ -1/3 Negative Marking</span>' : ''}
         <span class="exam-meta-item">📅 ${new Date(exam.createdAt).toLocaleDateString()}</span>
         ${exam.scheduledStart
-          ? `<span class="exam-meta-item">🕐 Starts: ${new Date(exam.scheduledStart).toLocaleString()}</span>`
-          : `<span class="exam-meta-item" style="color: var(--accent-orange);">⚠️ No start time set (Edit to schedule)</span>`}
+        ? `<span class="exam-meta-item">🕐 Starts: ${new Date(exam.scheduledStart).toLocaleString()}</span>
+             <span class="exam-meta-item">🏁 Window Ends: ${new Date(windowEndMs).toLocaleString()}</span>`
+        : `<span class="exam-meta-item" style="color: var(--accent-orange);">⚠️ No start time set (Edit to schedule)</span>`}
       </div>
       <div class="card-footer" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <button class="btn btn-ghost btn-sm" onclick="viewResults('${exam._id}')">📊 Results</button>
@@ -117,7 +127,8 @@ function renderExams() {
         <button class="btn btn-danger btn-sm" onclick="deleteExam('${exam._id}')">Delete</button>
       </div>
     </div>
-  `).join('');
+  `;
+  }).join('');
 }
 
 // ── Create Exam Modal ──
@@ -354,8 +365,8 @@ async function submitExam() {
 
     // Get image if uploaded
     const imgPreview = qb.querySelector('.q-image-preview img');
-    const questionImage = (imgPreview && imgPreview.src && imgPreview.src.startsWith('data:')) ? imgPreview.src : 
-                          (imgPreview && imgPreview.src && !imgPreview.src.startsWith('data:') && imgPreview.src !== window.location.href) ? imgPreview.src : '';
+    const questionImage = (imgPreview && imgPreview.src && imgPreview.src.startsWith('data:')) ? imgPreview.src :
+      (imgPreview && imgPreview.src && !imgPreview.src.startsWith('data:') && imgPreview.src !== window.location.href) ? imgPreview.src : '';
 
     if (!text || opts.some(o => !o) || !correctRadio) {
       showToast('Please fill in all fields for each question and select the correct answer.', 'error');
